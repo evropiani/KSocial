@@ -199,6 +199,7 @@ struct SettingsScreen: View {
     private var about: some View {
         Section {
             NavigationLink("How KSocial works") { AboutScreen() }
+            NavigationLink("Request log") { RequestLogScreen() }
             LabeledContent("Version", value: Bundle.main.versionString)
             Button("Delete all data", role: .destructive) { confirmWipe = true }
                 .foregroundStyle(c.danger)

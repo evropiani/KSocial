@@ -24,6 +24,9 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
     private let pageDelay: ClosedRange<Double>
     private let lock = NSLock()
     private var wwwClaim = "0"
+    /** The site's build number, sent as X-Instagram-AJAX like the website does; read once per client. */
+    private var ajax: String?
+    private var warmedUp = false
 
     /** The web app's id, sent by instagram.com with every API call. */
     static let appID = "936619743392459"
@@ -63,6 +66,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         r.setValue(Self.appID, forHTTPHeaderField: "X-IG-App-ID")
         r.setValue("129477", forHTTPHeaderField: "X-ASBD-ID")
         r.setValue(lock.sync { wwwClaim }, forHTTPHeaderField: "X-IG-WWW-Claim")
+        if let ajax = lock.sync({ ajax }) { r.setValue(ajax, forHTTPHeaderField: "X-Instagram-AJAX") }
         r.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         r.setValue("https://www.instagram.com/", forHTTPHeaderField: "Referer")
         r.setValue(jar["csrftoken"] ?? "", forHTTPHeaderField: "X-CSRFToken")
@@ -81,7 +85,16 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
     }
 
     private func call(url: String, form: [(String, String)]? = nil) async throws -> JSON {
-        let (data, response) = try await transport.send(request(url, form: form))
+        let r = request(url, form: form)
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(r)
+        } catch {
+            RequestLog.shared.add(platform: .instagram, request: r, error: error)
+            throw error
+        }
+        RequestLog.shared.add(platform: .instagram, request: r, response: response, body: data)
         if let live = await transport.liveCookies() {
             jar.replace(with: live)
         } else {
@@ -101,7 +114,11 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         }
         guard let json = try? JSON(data: data), json.object != nil else {
             switch status {
-            case 401, 403: throw SocialError.sessionExpired
+            case 401: throw SocialError.sessionExpired
+            case 403:
+                // A web page saying no: often a rejected security token, not a signed-out session.
+                let page = String(decoding: data.prefix(4000), as: UTF8.self)
+                throw SocialError.http(403, page.contains("CSRF") ? "Instagram rejected the security token (CSRF)." : "Instagram refused the request.")
             case 404: throw SocialError.notFound
             case 429: throw SocialError.rateLimited(retryAfter: retryAfter(response))
             case 200..<300: throw SocialError.decoding("Instagram sent a web page instead of data. Signing in again usually fixes this.")
@@ -239,39 +256,101 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         return id
     }
 
+    /**
+     * Loads the site's main page once before acting, like opening
+     * instagram.com does: it refreshes the session's cookies and gives the
+     * build number the website sends with its requests.
+     */
+    private func warmUp() async {
+        guard !lock.sync({ let was = warmedUp; warmedUp = true; return was }) else { return }
+        var r = URLRequest(url: URL(string: Self.site)!)
+        r.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        r.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        guard let (data, response) = try? await transport.send(r) else { return }
+        RequestLog.shared.add(platform: .instagram, method: "GET", url: r.url, status: response.statusCode, note: "main page, \(data.count) bytes")
+        if let live = await transport.liveCookies() { jar.replace(with: live) }
+        if let revision = Self.serverRevision(in: String(decoding: data, as: UTF8.self)) {
+            lock.sync { ajax = revision }
+        }
+    }
+
+    static func serverRevision(in html: String) -> String? {
+        for pattern in [#""server_revision":(\d+)"#, #""__spin_r":(\d+)"#, #""client_revision":(\d+)"#] {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let ns = html as NSString
+            if let m = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 {
+                return ns.substring(with: m.range(at: 1))
+            }
+        }
+        return nil
+    }
+
+    private struct Attempt {
+        let url: String
+        let form: [(String, String)]
+        /** Whether the answer shows the change was made. */
+        let took: (JSON) -> Bool
+    }
+
+    /**
+     * Tries each way of doing an action, the website's current one first.
+     * Instagram moves these, and answers a retired one with 404 or 400; a
+     * refusal (a block, a rate limit, a signed-out session) stops at once.
+     */
+    private func act(_ what: String, _ attempts: [Attempt]) async throws {
+        await warmUp()
+        var answers: [String] = []
+        for attempt in attempts {
+            do {
+                let json = try await call(url: attempt.url, form: attempt.form)
+                if attempt.took(json) { return }
+                answers.append("OK, but no change")
+            } catch let error as SocialError where Self.worthAnotherWay(error) {
+                answers.append(Self.shortly(error))
+            }
+        }
+        throw SocialError.actionFailed("Instagram didn't \(what). Its answers: \(answers.joined(separator: "; ")).")
+    }
+
+    /** An endpoint Instagram has moved or retired, or a request it didn't understand: as opposed to a refusal. */
+    static func worthAnotherWay(_ error: SocialError) -> Bool {
+        switch error {
+        case .notFound, .http, .decoding: return true
+        default: return false
+        }
+    }
+
+    private static func shortly(_ error: SocialError) -> String {
+        switch error {
+        case .notFound: return "404"
+        case .http(let code, let message): return message.isEmpty ? "\(code)" : "\(code) \(message)"
+        case .decoding: return "a web page instead of data"
+        default: return error.localizedDescription
+        }
+    }
+
     func unfollow(_ user: SocialUser) async throws {
         let id = try await resolveID(user)
-        do {
-            _ = try await call("friendships/destroy/\(id)/", form: [
+        try await act("unfollow \(user.handle)", [
+            Attempt(url: Self.apiBase + "friendships/destroy/\(id)/", form: [
                 ("container_module", "profile"),
                 ("nav_chain", "PolarisProfilePostsTabRoot:profilePage:1:via_cold_start"),
                 ("user_id", id),
-            ])
-        } catch let error as SocialError where Self.isMissingEndpoint(error) {
-            // The older web endpoint.
-            _ = try await call(url: Self.site + "web/friendships/\(id)/unfollow/", form: [])
-        }
+            ], took: { $0["friendship_status"]["following"].bool != true }),
+            Attempt(url: Self.site + "web/friendships/\(id)/unfollow/", form: [], took: { _ in true }),
+        ])
     }
 
     func removeFollower(_ user: SocialUser) async throws {
         let id = try await resolveID(user)
-        do {
-            _ = try await call("web/friendships/\(id)/remove_follower/", form: [])
-        } catch let error as SocialError where Self.isMissingEndpoint(error) {
-            // The app API's version.
-            _ = try await call("friendships/remove_follower/\(id)/", form: [
+        let stillFollows: (JSON) -> Bool = { $0["friendship_status"]["followed_by"].bool != true }
+        try await act("remove \(user.handle)", [
+            Attempt(url: Self.apiBase + "web/friendships/\(id)/remove_follower/", form: [], took: stillFollows),
+            Attempt(url: Self.apiBase + "friendships/remove_follower/\(id)/", form: [
                 ("container_module", "profile"),
                 ("user_id", id),
-            ])
-        }
-    }
-
-    /** An endpoint Instagram has moved or retired, as opposed to a refusal. */
-    static func isMissingEndpoint(_ error: SocialError) -> Bool {
-        switch error {
-        case .notFound: return true
-        case .http(let code, _): return code == 404 || code == 405
-        default: return false
-        }
+            ], took: stillFollows),
+            Attempt(url: Self.site + "web/friendships/\(id)/remove_follower/", form: [], took: stillFollows),
+        ])
     }
 }

@@ -153,6 +153,8 @@ enum SocialError: Error, LocalizedError, Equatable {
     case http(Int, String)
     case decoding(String)
     case network(String)
+    /** Every way of doing an action was tried and none took. */
+    case actionFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -174,6 +176,8 @@ enum SocialError: Error, LocalizedError, Equatable {
             return message.isEmpty ? "The request failed (HTTP \(code))." : "The request failed (HTTP \(code)): \(message)"
         case .decoding(let message):
             return "Unexpected reply from the platform. \(message)"
+        case .actionFailed(let message):
+            return message
         case .network(let message):
             return "No connection: \(message)"
         }
@@ -183,7 +187,7 @@ enum SocialError: Error, LocalizedError, Equatable {
     var stopsBatch: Bool {
         switch self {
         case .sessionExpired, .rateLimited, .actionBlocked, .challengeRequired, .network: return true
-        case .notFound, .http, .decoding: return false
+        case .notFound, .http, .decoding, .actionFailed: return false
         }
     }
 }

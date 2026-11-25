@@ -285,13 +285,18 @@ struct UserListScreen: View {
     }
 
     private func start(_ batch: PendingBatch, account: Account) {
-        do {
-            try model.startBatch(batch.action, users: batch.users, accountID: account.id)
-            selecting = false
-            selection = []
-        } catch {
-            problem = error.localizedDescription
-            Haptics.warning()
+        // The progress sheet opens once the confirmation has finished closing;
+        // iOS won't present one while the other is still going away.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            do {
+                try model.startBatch(batch.action, users: batch.users, accountID: account.id)
+                selecting = false
+                selection = []
+            } catch {
+                problem = error.localizedDescription
+                Haptics.warning()
+            }
         }
     }
 

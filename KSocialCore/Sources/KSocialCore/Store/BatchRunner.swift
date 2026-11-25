@@ -81,6 +81,8 @@ final class BatchRunner {
         let sleep = self.sleep
         task = Task { [weak self] in
             var stopError: SocialError?
+            // Failures in a row: past a few, the problem isn't the people but the request.
+            var streak = 0
             for (index, user) in job.users.enumerated() {
                 guard let self, !Task.isCancelled else { break }
                 self.current = user
@@ -88,11 +90,17 @@ final class BatchRunner {
                 do {
                     try await client.perform(job.action, on: user)
                     self.done.append(user)
+                    streak = 0
                     onDone(user)
                 } catch let error as SocialError {
                     self.failures.append(Failure(user: user, message: error.localizedDescription))
                     if error.stopsBatch {
                         stopError = error
+                        break
+                    }
+                    streak += 1
+                    if (self.done.isEmpty && streak >= 3) || streak >= 5 {
+                        stopError = .actionFailed("Stopped after \(streak) in a row didn't work, so as not to keep sending requests that fail. \(error.localizedDescription)")
                         break
                     }
                 } catch is CancellationError {

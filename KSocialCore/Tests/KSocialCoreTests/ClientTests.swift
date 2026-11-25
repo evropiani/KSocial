@@ -34,48 +34,120 @@ final class InstagramClientTests: XCTestCase {
         XCTAssertEqual(transport.requests[1].value(forHTTPHeaderField: "X-IG-WWW-Claim"), "hmac.claim")
     }
 
+    /** The site's main page, with a build number in it. */
+    static let homePage = #"<html><script>{"server_revision":1029384756,"client_revision":1}</script></html>"#
+
+    func posts(_ t: MockTransport) -> [URLRequest] { t.requests.filter { $0.httpMethod == "POST" } }
+
     func testUnfollowAndRemove() async throws {
-        let transport = MockTransport { _ in .json(#"{"friendship_status":{"following":false},"status":"ok"}"#) }
+        let transport = MockTransport { r in
+            if r.url!.absoluteString == "https://www.instagram.com/" { return .text(Self.homePage) }
+            return .json(#"{"friendship_status":{"following":false,"followed_by":false},"status":"ok"}"#)
+        }
         let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
         try await client.unfollow(user("555"))
         try await client.removeFollower(user("666"))
-        let unfollow = transport.requests[0]
-        XCTAssertEqual(unfollow.httpMethod, "POST")
+        // The main page is read once, first, and its build number goes with the actions.
+        XCTAssertEqual(transport.requests.filter { $0.url!.absoluteString == "https://www.instagram.com/" }.count, 1)
+        XCTAssertEqual(transport.requests.first?.url?.absoluteString, "https://www.instagram.com/")
+        let unfollow = posts(transport)[0]
         XCTAssertEqual(unfollow.url!.absoluteString, "https://www.instagram.com/api/v1/friendships/destroy/555/")
         XCTAssertTrue(bodyString(unfollow).contains("user_id=555"))
         XCTAssertEqual(unfollow.value(forHTTPHeaderField: "Origin"), "https://www.instagram.com")
-        XCTAssertEqual(transport.requests[1].url!.absoluteString, "https://www.instagram.com/api/v1/web/friendships/666/remove_follower/")
-        XCTAssertEqual(transport.requests[1].httpMethod, "POST")
+        XCTAssertEqual(unfollow.value(forHTTPHeaderField: "X-Instagram-AJAX"), "1029384756")
+        XCTAssertEqual(posts(transport)[1].url!.absoluteString, "https://www.instagram.com/api/v1/web/friendships/666/remove_follower/")
+        XCTAssertEqual(posts(transport).count, 2)
     }
 
-    func testFallsBackWhenAnEndpointHasMoved() async throws {
+    func testTriesTheOtherWaysWhenOneIsGoneOrNotUnderstood() async throws {
         let transport = MockTransport { r in
             let url = r.url!.absoluteString
-            if url.contains("friendships/destroy/") || url.contains("/web/friendships/") && url.contains("remove_follower") {
-                return .json(#"{"message":"","status":"fail"}"#, status: 404)
-            }
+            if url == "https://www.instagram.com/" { return .text("<html></html>") }
+            if url.contains("friendships/destroy/") { return .json(#"{"message":"","status":"fail"}"#, status: 404) }
+            if url.contains("/api/v1/web/friendships/") { return .json(#"{"message":"Invalid request","status":"fail"}"#, status: 400) }
+            if url.contains("/api/v1/friendships/remove_follower/") { return .text("<html><title>Page Not Found</title></html>", status: 404) }
             return .json(#"{"status":"ok"}"#)
         }
         let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
         try await client.unfollow(user("5"))
         try await client.removeFollower(user("6"))
-        let urls = transport.requests.map { $0.url!.absoluteString }
-        XCTAssertEqual(urls, [
+        XCTAssertEqual(posts(transport).map { $0.url!.absoluteString }, [
             "https://www.instagram.com/api/v1/friendships/destroy/5/",
             "https://www.instagram.com/web/friendships/5/unfollow/",
             "https://www.instagram.com/api/v1/web/friendships/6/remove_follower/",
             "https://www.instagram.com/api/v1/friendships/remove_follower/6/",
+            "https://www.instagram.com/web/friendships/6/remove_follower/",
         ])
+        // Without a build number on the page, the header isn't made up.
+        XCTAssertNil(posts(transport)[0].value(forHTTPHeaderField: "X-Instagram-AJAX"))
+    }
+
+    func testAnOKThatChangedNothingIsNotASuccess() async throws {
+        let transport = MockTransport { r in
+            let url = r.url!.absoluteString
+            if url.contains("friendships/destroy/") { return .json(#"{"friendship_status":{"following":true},"status":"ok"}"#) }
+            if url.contains("/web/friendships/") { return .json(#"{"message":"","status":"fail"}"#, status: 405) }
+            return .text("<html></html>")
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        do {
+            try await client.unfollow(user("5", "bob"))
+            XCTFail("expected a failure")
+        } catch SocialError.actionFailed(let message) {
+            XCTAssertTrue(message.contains("didn't unfollow @bob"), message)
+            XCTAssertTrue(message.contains("OK, but no change"), message)
+            XCTAssertTrue(message.contains("405"), message)
+        }
     }
 
     func testRefusalsAreNotRetriedElsewhere() async throws {
-        let transport = MockTransport { _ in .json(#"{"message":"feedback_required","spam":true,"status":"fail"}"#, status: 400) }
+        let transport = MockTransport { r in
+            if r.httpMethod == "GET" { return .text("<html></html>") }
+            return .json(#"{"message":"feedback_required","spam":true,"status":"fail"}"#, status: 400)
+        }
         let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
         do {
             try await client.unfollow(user("5"))
             XCTFail("expected a block")
         } catch SocialError.actionBlocked {}
-        XCTAssertEqual(transport.requests.count, 1)
+        XCTAssertEqual(posts(transport).count, 1)
+    }
+
+    func testAForbiddenPageIsNotASignedOutSession() async throws {
+        let transport = MockTransport { r in
+            if r.httpMethod == "GET" { return .text("<html></html>") }
+            return .text("<html><h1>Forbidden (403)</h1><p>CSRF verification failed.</p></html>", status: 403)
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        do {
+            try await client.unfollow(user("5"))
+            XCTFail("expected a failure")
+        } catch SocialError.actionFailed(let message) {
+            XCTAssertTrue(message.contains("CSRF"), message)
+        }
+    }
+
+    func testLogsRequestsAndAnswers() async throws {
+        RequestLog.shared.clear()
+        let transport = MockTransport { r in
+            if r.httpMethod == "GET" { return .text("<html><title>Instagram</title></html>") }
+            return .json(#"{"message":"Please wait a few minutes before you try again.","status":"fail"}"#, status: 429)
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        try? await client.unfollow(user("5"))
+        let log = RequestLog.shared.all.filter { $0.platform == .instagram }
+        XCTAssertEqual(log.last?.status, 429)
+        XCTAssertEqual(log.last?.method, "POST")
+        XCTAssertEqual(log.last?.path, "/api/v1/friendships/destroy/5/")
+        XCTAssertTrue(log.last?.note.contains("Please wait a few minutes") == true)
+        XCTAssertTrue(RequestLog.shared.text().contains("→ 429"))
+        XCTAssertEqual(RequestLog.path(of: URL(string: "https://x.com/a/b?variables=%7B%7D&features=1")), "/a/b?variables&features")
+        XCTAssertEqual(RequestLog.summary(Data("<html><title>Page Not Found &bull; Instagram</title>".utf8)), "page: Page Not Found • Instagram")
+    }
+
+    func testReadsTheBuildNumber() {
+        XCTAssertEqual(InstagramClient.serverRevision(in: #"..."__spin_r":1012345678,..."#), "1012345678")
+        XCTAssertNil(InstagramClient.serverRevision(in: "nothing"))
     }
 
     func testTakesCookiesFromATransportThatKeepsThem() async throws {
@@ -96,7 +168,7 @@ final class InstagramClientTests: XCTestCase {
         }
         let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
         try await client.unfollow(SocialUser(id: "u:zed", username: "zed"))
-        XCTAssertEqual(transport.requests.last!.url!.absoluteString, "https://www.instagram.com/api/v1/friendships/destroy/777/")
+        XCTAssertEqual(posts(transport).last!.url!.absoluteString, "https://www.instagram.com/api/v1/friendships/destroy/777/")
     }
 
     func testErrors() {

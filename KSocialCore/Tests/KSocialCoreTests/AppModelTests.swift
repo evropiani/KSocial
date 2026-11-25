@@ -42,6 +42,24 @@ final class BatchRunnerTests: XCTestCase {
         XCTAssertEqual(finishError, .actionBlocked("Try again later"))
     }
 
+    func testStopsWhenTheSameThingKeepsFailing() async {
+        let runner = BatchRunner(sleep: noSleep)
+        let client = FakeClient(profile: Profile(userID: "1", username: "me", displayName: ""))
+        client.failures = ["a": .actionFailed("nope"), "b": .actionFailed("nope"), "c": .actionFailed("nope")]
+        var finishError: SocialError?
+        runner.start(job([user("a"), user("b"), user("c"), user("d")]), client: client, policy: SafetyPreset.fast.policy,
+                     onDone: { _ in }, onFinish: { _, error in finishError = error })
+        await waitUntilDone(runner)
+        XCTAssertTrue(client.acted.isEmpty)
+        XCTAssertEqual(runner.failures.count, 3)
+        if case .stopped(let reason) = runner.state {
+            XCTAssertTrue(reason.contains("3 in a row"), reason)
+        } else {
+            XCTFail("expected a stop")
+        }
+        if case .actionFailed? = finishError {} else { XCTFail("expected actionFailed") }
+    }
+
     func testStopsWhenAsked() async {
         let runner = BatchRunner(sleep: { _ in try await Task.sleep(nanoseconds: 5_000_000_000) })
         let client = FakeClient(profile: Profile(userID: "1", username: "me", displayName: ""))

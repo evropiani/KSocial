@@ -176,7 +176,15 @@ final class XClient: SocialClient, @unchecked Sendable {
     }
 
     private func send(_ request: URLRequest) async throws -> JSON {
-        let (data, response) = try await transport.send(request)
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch {
+            RequestLog.shared.add(platform: .x, request: request, error: error)
+            throw error
+        }
+        RequestLog.shared.add(platform: .x, request: request, response: response, body: data)
         jar.update(from: response)
         return try Self.check(data: data, response: response)
     }

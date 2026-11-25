@@ -84,6 +84,19 @@ later", sometimes for days). A batch therefore:
 Keep KSocial open while a batch runs: the screen stays on, and iOS pauses apps
 in the background (the batch carries on when you come back).
 
+Instagram moves its endpoints now and then, so each action has a few ways to
+be done (the website's current one first) and a "done" answer is checked for
+the change actually having been made. If the first three people of a batch, or
+any five in a row, don't work, the batch stops rather than keep sending
+requests that fail.
+
+### When something doesn't work
+
+Settings → **Request log** lists the last requests to Instagram and X and
+what they answered (kept in memory only, never passwords or cookies). Copy
+or share it, or tap **Copy details** on a batch that stopped, and send it
+along.
+
 ## Install
 
 Every push to the default branch builds an unsigned **KSocial.ipa** and

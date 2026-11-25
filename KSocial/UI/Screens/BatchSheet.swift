@@ -1,9 +1,11 @@
 import SwiftUI
+import UIKit
 
 /** A running batch: who's next, how far along, and anything that went wrong. */
 struct BatchSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.ks) private var c
+    @State private var copied = false
 
     var body: some View {
         let runner = model.batch
@@ -13,7 +15,10 @@ struct BatchSheet: View {
                     VStack(spacing: 20) {
                         progress(job, runner)
                         status(job, runner)
-                        if !runner.failures.isEmpty { failures(runner) }
+                        if !runner.failures.isEmpty {
+                            failures(runner)
+                            if !runner.isActive { copyDetails(job, runner) }
+                        }
                         if runner.isActive {
                             Text("Keep KSocial open while it works. The screen stays on; if you leave the app, iOS pauses it and it carries on when you're back.")
                                 .font(.footnote)
@@ -137,6 +142,23 @@ struct BatchSheet: View {
         case .idle:
             EmptyView()
         }
+    }
+
+    /** What went wrong and the platform's answers, ready to paste into a message. */
+    private func copyDetails(_ job: BatchRunner.Job, _ runner: BatchRunner) -> some View {
+        Button {
+            var lines = ["\(job.action.progressTitle) on \(job.platform.name): \(runner.done.count) of \(job.users.count) done."]
+            if case .stopped(let reason) = runner.state { lines.append("Stopped: \(reason)") }
+            lines += runner.failures.map { "\($0.user.handle): \($0.message)" }
+            lines.append("")
+            lines.append(RequestLog.shared.text(appVersion: Bundle.main.versionString))
+            UIPasteboard.general.string = lines.joined(separator: "\n")
+            copied = true
+            Haptics.success()
+        } label: {
+            Label(copied ? "Copied" : "Copy details", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(SecondaryButtonStyle())
     }
 
     private func failures(_ runner: BatchRunner) -> some View {
