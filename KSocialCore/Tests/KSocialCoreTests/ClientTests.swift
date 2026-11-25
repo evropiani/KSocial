@@ -1,0 +1,264 @@
+import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import KSocialCore
+
+final class InstagramClientTests: XCTestCase {
+    let cookies = ["sessionid": "sess", "ds_user_id": "100", "csrftoken": "tok", "mid": "m"]
+
+    func testNeedsASession() {
+        XCTAssertThrowsError(try InstagramClient(cookies: ["csrftoken": "x"]))
+    }
+
+    func testPagesThroughFollowers() async throws {
+        let transport = MockTransport { r in
+            let url = r.url!.absoluteString
+            if url.contains("max_id=50") {
+                return .json(#"{"users":[{"pk":3,"username":"cara","full_name":"Cara","is_verified":true,"is_private":false,"profile_pic_url":"https://cdn/x.jpg"}],"status":"ok"}"#)
+            }
+            return .json(#"{"users":[{"pk":1,"pk_id":"1","username":"anna","full_name":"Anna"},{"pk":2,"username":"ben","full_name":"","is_private":true}],"next_max_id":"50","big_list":true,"status":"ok"}"#,
+                         headers: ["x-ig-set-www-claim": "hmac.claim"])
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        let users = try await client.followers(expected: 3) { _ in }
+        XCTAssertEqual(users.map(\.username), ["anna", "ben", "cara"])
+        XCTAssertEqual(users[2].isVerified, true)
+        XCTAssertEqual(users[1].isPrivate, true)
+        let first = transport.requests[0]
+        XCTAssertTrue(first.url!.absoluteString.hasPrefix("https://www.instagram.com/api/v1/friendships/100/followers/?count=50"))
+        XCTAssertEqual(first.value(forHTTPHeaderField: "X-IG-App-ID"), InstagramClient.appID)
+        XCTAssertEqual(first.value(forHTTPHeaderField: "X-CSRFToken"), "tok")
+        XCTAssertTrue(first.value(forHTTPHeaderField: "Cookie")!.contains("sessionid=sess"))
+        // The claim from the first reply goes with the next request.
+        XCTAssertEqual(transport.requests[1].value(forHTTPHeaderField: "X-IG-WWW-Claim"), "hmac.claim")
+    }
+
+    func testUnfollowAndRemove() async throws {
+        let transport = MockTransport { _ in .json(#"{"friendship_status":{"following":false},"status":"ok"}"#) }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        try await client.unfollow(user("555"))
+        try await client.removeFollower(user("666"))
+        let unfollow = transport.requests[0]
+        XCTAssertEqual(unfollow.httpMethod, "POST")
+        XCTAssertEqual(unfollow.url!.absoluteString, "https://www.instagram.com/api/v1/friendships/destroy/555/")
+        XCTAssertTrue(bodyString(unfollow).contains("user_id=555"))
+        XCTAssertEqual(unfollow.value(forHTTPHeaderField: "Origin"), "https://www.instagram.com")
+        XCTAssertEqual(transport.requests[1].url!.absoluteString, "https://www.instagram.com/api/v1/friendships/remove_follower/666/")
+    }
+
+    func testResolvesImportedNamesBeforeActing() async throws {
+        let transport = MockTransport { r in
+            if r.url!.absoluteString.contains("web_profile_info") {
+                return .json(#"{"data":{"user":{"id":"777","username":"zed"}},"status":"ok"}"#)
+            }
+            return .json(#"{"status":"ok"}"#)
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        try await client.unfollow(SocialUser(id: "u:zed", username: "zed"))
+        XCTAssertEqual(transport.requests.last!.url!.absoluteString, "https://www.instagram.com/api/v1/friendships/destroy/777/")
+    }
+
+    func testErrors() {
+        func check(_ status: Int, _ body: String, url: String = "https://www.instagram.com/api/v1/x/") -> SocialError? {
+            let response = HTTPURLResponse(url: URL(string: url)!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            do {
+                _ = try InstagramClient.check(data: Data(body.utf8), response: response)
+                return nil
+            } catch {
+                return error as? SocialError
+            }
+        }
+        XCTAssertEqual(check(401, #"{"message":"login_required","status":"fail"}"#), .sessionExpired)
+        XCTAssertEqual(check(400, #"{"message":"challenge_required","challenge":{"url":"x"},"status":"fail"}"#), .challengeRequired)
+        if case .actionBlocked(let m)? = check(400, #"{"message":"feedback_required","spam":true,"feedback_message":"We restrict certain activity.","status":"fail"}"#) {
+            XCTAssertTrue(m.contains("We restrict certain activity."))
+        } else {
+            XCTFail("expected a block")
+        }
+        XCTAssertEqual(check(429, #"{"message":"Please wait a few minutes before you try again.","status":"fail"}"#), .rateLimited(retryAfter: nil))
+        XCTAssertEqual(check(200, "<html>login</html>", url: "https://www.instagram.com/accounts/login/?next=x"), .sessionExpired)
+        if case .decoding? = check(200, "<html></html>") {} else { XCTFail("expected decoding") }
+        XCTAssertNil(check(200, #"{"status":"ok"}"#))
+        XCTAssertTrue(SocialError.rateLimited(retryAfter: nil).stopsBatch)
+        XCTAssertFalse(SocialError.notFound.stopsBatch)
+    }
+
+    func testProfileFallsBackToWebForm() async throws {
+        let transport = MockTransport { r in
+            let url = r.url!.absoluteString
+            if url.contains("/info/") { return .json(#"{"message":"","status":"fail"}"#, status: 400) }
+            if url.contains("web_form_data") { return .json(#"{"form_data":{"username":"me","first_name":"Me Myself"},"status":"ok"}"#) }
+            return .json(#"{"data":{"user":{"full_name":"Me","edge_followed_by":{"count":10},"edge_follow":{"count":20},"profile_pic_url":"https://cdn/p.jpg"}},"status":"ok"}"#)
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        let p = try await client.profile()
+        XCTAssertEqual(p.username, "me")
+        XCTAssertEqual(p.displayName, "Me Myself")
+        XCTAssertEqual(p.followerCount, 10)
+        XCTAssertEqual(p.followingCount, 20)
+    }
+
+    func testWaitsOutARateLimitWhileSyncing() async throws {
+        let calls = Counter()
+        let transport = MockTransport { _ in
+            if calls.next() == 1 { return .json(#"{"message":"Please wait a few minutes before you try again.","status":"fail"}"#, status: 429) }
+            return .json(#"{"users":[{"pk":1,"username":"anna"}],"status":"ok"}"#)
+        }
+        let slept = Counter()
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: { _ in _ = slept.next() })
+        let users = try await client.following(expected: nil) { _ in }
+        XCTAssertEqual(users.count, 1)
+        XCTAssertEqual(slept.value, 1)
+    }
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func next() -> Int { lock.sync { n += 1; return n } }
+    var value: Int { lock.sync { n } }
+}
+
+final class XClientTests: XCTestCase {
+    let cookies = ["auth_token": "auth", "ct0": "csrf", "twid": "u%3D500"]
+
+    static let html = """
+    <html><head>
+    <link rel="preload" href="https://abs.twimg.com/responsive-web/client-web/vendor.abc123.js" as="script">
+    <script>window.__INITIAL_STATE__={"featureSwitch":{"defaultConfig":{"rweb_tipjar_consumption_enabled":{"value":true},"verified_phone_label_enabled":{"value":false}}}}</script>
+    <script src="https://abs.twimg.com/responsive-web/client-web/main.f00d42a.js"></script>
+    </head></html>
+    """
+
+    static let script = """
+    e.exports={queryId:"FOLLOWERSID",operationName:"Followers",operationType:"query",metadata:{featureSwitches:["rweb_tipjar_consumption_enabled","verified_phone_label_enabled","brand_new_switch"],fieldToggles:[]}}},
+    e.exports={queryId:"FOLLOWINGID",operationName:"Following",operationType:"query",metadata:{featureSwitches:["rweb_tipjar_consumption_enabled"],fieldToggles:[]}}},
+    e.exports={queryId:"REMOVEID",operationName:"RemoveFollower",operationType:"mutation",metadata:{featureSwitches:[],fieldToggles:[]}}},
+    e.exports={queryId:"USERID",operationName:"UserByRestId",operationType:"query",metadata:{featureSwitches:["verified_phone_label_enabled"],fieldToggles:[]}}}
+    """
+
+    func testReadsTheSitesScript() {
+        let urls = XClient.scriptURLs(inHTML: Self.html)
+        XCTAssertEqual(urls.first?.absoluteString, "https://abs.twimg.com/responsive-web/client-web/main.f00d42a.js")
+        XCTAssertEqual(urls.count, 2)
+        let defaults = XClient.featureDefaults(inHTML: Self.html)
+        XCTAssertEqual(defaults["rweb_tipjar_consumption_enabled"], true)
+        XCTAssertEqual(defaults["verified_phone_label_enabled"], false)
+        let ops = XClient.operations(inScript: Self.script)
+        XCTAssertEqual(ops["Followers"], XClient.Operation(queryID: "FOLLOWERSID", features: ["rweb_tipjar_consumption_enabled", "verified_phone_label_enabled", "brand_new_switch"]))
+        XCTAssertEqual(ops["RemoveFollower"]?.queryID, "REMOVEID")
+        XCTAssertEqual(XClient.missingFeatures(in: "The following features cannot be null: a_b, c_d"), ["a_b", "c_d"])
+        XCTAssertEqual(XClient.missingFeatures(in: "Something else"), [])
+    }
+
+    static func page(users: [(String, String)], cursor: String, newShape: Bool) -> String {
+        let entries = users.map { id, name -> String in
+            let result = newShape
+                ? #"{"__typename":"User","rest_id":"\#(id)","core":{"screen_name":"\#(name)","name":"\#(name.uppercased())"},"avatar":{"image_url":"https://pbs.twimg.com/p/\#(id)_normal.jpg"},"privacy":{"protected":true},"verification":{"verified":false},"is_blue_verified":true,"legacy":{}}"#
+                : #"{"__typename":"User","rest_id":"\#(id)","legacy":{"screen_name":"\#(name)","name":"\#(name.uppercased())","profile_image_url_https":"https://pbs.twimg.com/p/\#(id)_normal.jpg","protected":false}}"#
+            return #"{"entryId":"user-\#(id)","content":{"entryType":"TimelineTimelineItem","itemContent":{"itemType":"TimelineUser","user_results":{"result":\#(result)}}}}"#
+        }
+        let cursors = #"{"entryId":"cursor-bottom-1","content":{"entryType":"TimelineTimelineCursor","value":"\#(cursor)","cursorType":"Bottom"}},{"entryId":"cursor-top-1","content":{"entryType":"TimelineTimelineCursor","value":"-1|top","cursorType":"Top"}}"#
+        return #"{"data":{"user":{"result":{"__typename":"User","timeline":{"timeline":{"instructions":[{"type":"TimelineClearCache"},{"type":"TimelineAddEntries","entries":[\#(entries.joined(separator: ",")),\#(cursors)]}]}}}}}}"#
+    }
+
+    func testParsesBothUserShapes() throws {
+        let old = XClient.parseTimeline(try JSON(data: Data(Self.page(users: [("1", "anna")], cursor: "C1", newShape: false).utf8)))
+        XCTAssertEqual(old.users.first?.username, "anna")
+        XCTAssertEqual(old.users.first?.displayName, "ANNA")
+        XCTAssertEqual(old.users.first?.avatarURL?.absoluteString, "https://pbs.twimg.com/p/1_bigger.jpg")
+        XCTAssertEqual(old.cursor, "C1")
+        let new = XClient.parseTimeline(try JSON(data: Data(Self.page(users: [("2", "ben")], cursor: "0|end", newShape: true).utf8)))
+        XCTAssertEqual(new.users.first?.username, "ben")
+        XCTAssertEqual(new.users.first?.isPrivate, true)
+        XCTAssertEqual(new.users.first?.isVerified, true)
+        XCTAssertNil(XClient.parseUser(try JSON(data: Data(#"{"__typename":"UserUnavailable","rest_id":"9"}"#.utf8))))
+    }
+
+    func testDiscoversRequestsRetriesFeaturesAndPages() async throws {
+        let transport = MockTransport { r in
+            let url = r.url!.absoluteString
+            if url == "https://x.com/home" { return .text(Self.html) }
+            if url.hasSuffix("main.f00d42a.js") { return .text(Self.script) }
+            if url.hasSuffix("vendor.abc123.js") { return .text("") }
+            if url.contains("/FOLLOWERSID/Followers") {
+                let query = r.url!.query ?? ""
+                if !query.contains("surprise_switch") {
+                    return .json(#"{"errors":[{"message":"The following features cannot be null: surprise_switch","code":336}]}"#, status: 400)
+                }
+                if query.contains("cursor") {
+                    return .json(Self.page(users: [("3", "cara")], cursor: "0|done", newShape: true))
+                }
+                return .json(Self.page(users: [("1", "anna"), ("2", "ben")], cursor: "NEXT", newShape: false))
+            }
+            return .json(#"{"errors":[{"message":"unexpected","code":0}]}"#, status: 500)
+        }
+        let client = try XClient(cookies: cookies, transport: transport, sleep: noSleep)
+        let users = try await client.followers(expected: nil) { _ in }
+        XCTAssertEqual(users.map(\.username), ["anna", "ben", "cara"])
+        let call = transport.requests.first { $0.url!.absoluteString.contains("Followers") }!
+        XCTAssertEqual(call.value(forHTTPHeaderField: "Authorization"), "Bearer \(XClient.bearer)")
+        XCTAssertEqual(call.value(forHTTPHeaderField: "X-Csrf-Token"), "csrf")
+        let features = try JSON(data: Data(Self.queryValue("features", in: transport.requests.last!.url!).utf8))
+        XCTAssertEqual(features["rweb_tipjar_consumption_enabled"].bool, true)
+        XCTAssertEqual(features["verified_phone_label_enabled"].bool, false)
+        XCTAssertEqual(features["brand_new_switch"].bool, false)
+        XCTAssertEqual(features["surprise_switch"].bool, false)
+        let variables = try JSON(data: Data(Self.queryValue("variables", in: transport.requests.last!.url!).utf8))
+        XCTAssertEqual(variables["userId"].string, "500")
+        XCTAssertEqual(variables["cursor"].string, "NEXT")
+        // The site is read once per client.
+        XCTAssertEqual(transport.requests.filter { $0.url!.absoluteString == "https://x.com/home" }.count, 1)
+    }
+
+    static func queryValue(_ name: String, in url: URL) -> String {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return items.first { $0.name == name }?.value ?? ""
+    }
+
+    func testActions() async throws {
+        let transport = MockTransport { r in
+            let url = r.url!.absoluteString
+            if url == "https://x.com/home" { return .text(Self.html) }
+            if url.hasSuffix("main.f00d42a.js") { return .text(Self.script) }
+            if url.contains("friendships/destroy.json") { return .json(#"{"id_str":"42","screen_name":"bob"}"#) }
+            if url.contains("REMOVEID/RemoveFollower") { return .json(#"{"data":{"remove_follower":{"unfollow_success_reason":"Unfollowed"}}}"#) }
+            return .text("", status: 404)
+        }
+        let client = try XClient(cookies: cookies, transport: transport, sleep: noSleep)
+        try await client.unfollow(SocialUser(id: "42", username: ""))
+        try await client.removeFollower(user("43"))
+        let unfollow = transport.requests.first { $0.url!.absoluteString.contains("destroy.json") }!
+        XCTAssertEqual(unfollow.httpMethod, "POST")
+        XCTAssertTrue(bodyString(unfollow).contains("user_id=42"))
+        let remove = transport.requests.first { $0.url!.absoluteString.contains("RemoveFollower") }!
+        let body = try JSON(data: remove.httpBody!)
+        XCTAssertEqual(body["variables"]["target_user_id"].string, "43")
+        XCTAssertEqual(body["queryId"].string, "REMOVEID")
+    }
+
+    func testErrors() {
+        func check(_ status: Int, _ body: String, headers: [String: String]? = nil) -> SocialError? {
+            let response = HTTPURLResponse(url: URL(string: "https://x.com/i/api/x")!, statusCode: status, httpVersion: nil, headerFields: headers)!
+            do {
+                _ = try XClient.check(data: Data(body.utf8), response: response)
+                return nil
+            } catch {
+                return error as? SocialError
+            }
+        }
+        XCTAssertEqual(check(401, #"{"errors":[{"code":32,"message":"Could not authenticate you."}]}"#), .sessionExpired)
+        XCTAssertEqual(check(403, #"{"errors":[{"code":353,"message":"This request requires a matching csrf cookie and header."}]}"#), .sessionExpired)
+        XCTAssertEqual(check(403, #"{"errors":[{"code":326,"message":"locked"}]}"#), .challengeRequired)
+        if case .actionBlocked? = check(403, #"{"errors":[{"code":226,"message":"This request looks like it might be automated."}]}"#) {} else { XCTFail() }
+        let reset = String(Int(Date().timeIntervalSince1970) + 600)
+        if case .rateLimited(let after)? = check(429, "Rate limit exceeded", headers: ["x-rate-limit-reset": reset]) {
+            XCTAssertEqual(after ?? 0, 600, accuracy: 5)
+        } else {
+            XCTFail()
+        }
+        XCTAssertEqual(check(200, #"{"errors":[{"message":"Something","code":0}]}"#), .http(200, "Something"))
+        XCTAssertNil(check(200, #"{"data":{"user":{}}}"#))
+    }
+}

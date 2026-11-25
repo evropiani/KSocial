@@ -1,0 +1,176 @@
+name: iOS
+
+on:
+  push:
+    branches: ["**", "!ci-screenshots"]
+    tags-ignore: ["**"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a GitHub release with the IPA"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # Releases come from the default branch, or from any branch when run by hand.
+      PUBLISH: ${{ (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_dispatch' && inputs.release) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Core tests
+        id: tests
+        continue-on-error: true
+        run: swift test --package-path KSocialCore 2>&1 | tee tests.log | grep -E "error:|failed|passed|Executed" ; exit ${PIPESTATUS[0]}
+        shell: bash
+
+      - name: Build (simulator, debug)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project KSocial.xcodeproj \
+            -scheme KSocial \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build.log | grep -E "error:|warning: |BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Screenshots in the simulator
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          mkdir -p shots
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          for runtime in sorted((k for k in devices if 'iOS' in k), reverse=True):
+              phones = [d for d in devices[runtime] if d['name'].startswith('iPhone') and 'Pro' in d['name'] and 'Max' not in d['name']]
+              if phones:
+                  print(phones[0]['udid']); break
+          ")
+          [ -n "$UDID" ] || { echo "no simulator" > shots/missing.txt; exit 0; }
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          xcrun simctl list devices | grep "$UDID" > shots/device.txt || true
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/KSocial.app
+          # shoot <look> <screens...>
+          shoot() {
+            local look=$1; shift
+            if [ "$look" = "light" ]; then xcrun simctl ui "$UDID" appearance light; else xcrun simctl ui "$UDID" appearance dark; fi
+            for screen in "$@"; do
+              xcrun simctl terminate "$UDID" app.ksocial.ios || true
+              SIMCTL_CHILD_KSOCIAL_DEMO=1 SIMCTL_CHILD_KSOCIAL_SCREEN=$screen SIMCTL_CHILD_KSOCIAL_LOOK=$look \
+                xcrun simctl launch "$UDID" app.ksocial.ios
+              sleep 7
+              xcrun simctl io "$UDID" screenshot "shots/$look-$screen.png" || true
+            done
+          }
+          shoot light welcome overview notback followers settings batch
+          shoot dark overview notback settings
+          shoot midnight welcome overview notback settings
+          xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process == "KSocial"' > shots/log.txt 2>&1 || true
+          xcrun simctl shutdown "$UDID" || true
+
+      - name: Publish screenshots
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -d shots ] || exit 0
+          cd shots
+          git init -q
+          git checkout -q -b ci-screenshots
+          git add .
+          git -c user.name="KSocial CI" -c user.email="ci@ksocial.invalid" commit -qm "Screenshots for ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-screenshots
+
+      - name: Build unsigned IPA (release)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project KSocial.xcodeproj \
+            -scheme KSocial \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            | tee release.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" release.log
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/KSocial.app out/Payload/
+          # Signed ad hoc so the IPA is well formed; the sideloading tool signs it for real.
+          codesign --force --sign - out/Payload/KSocial.app
+          (cd out && zip -qry KSocial.ipa Payload)
+          ls -lh out/KSocial.ipa
+
+      - name: Fail when core tests failed
+        if: steps.tests.outcome == 'failure'
+        run: exit 1
+
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build.log
+            release.log
+            tests.log
+          if-no-files-found: ignore
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KSocial-ipa
+          path: out/KSocial.ipa
+
+      - name: Publish release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(grep -m1 "MARKETING_VERSION" KSocial.xcodeproj/project.pbxproj | sed -E 's/.*= ([^;]+);/\1/')
+          TAG="v${VERSION}"
+          NOTES_FILE=".github/release-notes/v${VERSION}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            NOTES_FILE=$(mktemp)
+            printf '%s\n' "KSocial for iOS ${VERSION}." "" "Download **KSocial.ipa** below and install it with Sideloadly, AltStore or SideStore." > "$NOTES_FILE"
+          else
+            cp "$NOTES_FILE" notes.md
+            NOTES_FILE=notes.md
+          fi
+          printf '\n_Build %s, commit %s._\n' "${{ github.run_number }}" "${GITHUB_SHA::7}" >> "$NOTES_FILE"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/KSocial.ipa --clobber
+            gh release edit "$TAG" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" out/KSocial.ipa --title "KSocial for iOS ${VERSION}" --notes-file "$NOTES_FILE" --target "$GITHUB_SHA"
+          fi
