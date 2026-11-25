@@ -91,6 +91,17 @@ jobs:
           shoot light welcome overview notback followers settings batch
           shoot dark overview notback settings
           shoot midnight welcome overview notback settings
+          # The hidden web view that sends Instagram's requests, against the real site.
+          xcrun simctl terminate "$UDID" app.ksocial.ios || true
+          DATA=$(xcrun simctl get_app_container "$UDID" app.ksocial.ios data)
+          rm -f "$DATA/Documents/webtest.txt"
+          SIMCTL_CHILD_KSOCIAL_DEMO=1 SIMCTL_CHILD_KSOCIAL_SCREEN=webtest xcrun simctl launch "$UDID" app.ksocial.ios
+          for i in $(seq 1 60); do [ -f "$DATA/Documents/webtest.txt" ] && break; sleep 1; done
+          cp "$DATA/Documents/webtest.txt" shots/webtest.txt 2>/dev/null || echo "timed out" > shots/webtest.txt
+          echo "--- web transport self-test ---"
+          cat shots/webtest.txt
+          echo
+          echo "-------------------------------"
           xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process == "KSocial"' > shots/log.txt 2>&1 || true
           xcrun simctl shutdown "$UDID" || true
 

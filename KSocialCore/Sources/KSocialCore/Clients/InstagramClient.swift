@@ -8,6 +8,12 @@ import FoundationNetworking
  * the cookies of a session signed in inside KSocial. There's no official API
  * for follower lists of personal accounts, so this is the only way to read
  * them and to unfollow or remove people from an app.
+ *
+ * Instagram turns away requests that don't come from a browser ("Please wait
+ * a few minutes" on the very first one), so in the app the transport is a
+ * hidden web view on instagram.com that sends them with fetch(): the
+ * browser's own requests, with its cookies and headers. Only endpoints the
+ * website itself calls are used.
  */
 final class InstagramClient: SocialClient, @unchecked Sendable {
     let platform = Platform.instagram
@@ -21,7 +27,10 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
 
     /** The web app's id, sent by instagram.com with every API call. */
     static let appID = "936619743392459"
+    static let site = "https://www.instagram.com/"
     static let apiBase = "https://www.instagram.com/api/v1/"
+    /** People per page of a list; the website asks for 12, more means fewer requests. */
+    static let pageSize = 25
     /** Followers and following come in pages; past this many pages something is wrong. */
     static let maxPages = 4000
 
@@ -29,7 +38,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         cookies: [String: String],
         transport: HTTPTransport = URLSessionTransport(),
         sleep: @escaping Sleeper = realSleeper,
-        pageDelay: ClosedRange<Double> = 1.2...2.8
+        pageDelay: ClosedRange<Double> = 1.5...3.5
     ) throws {
         guard let id = Platform.instagram.userID(fromCookies: cookies), cookies["sessionid"] != nil else {
             throw SocialError.sessionExpired
@@ -45,8 +54,8 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
 
     // MARK: - Requests
 
-    private func request(_ path: String, form: [(String, String)]? = nil) -> URLRequest {
-        var r = URLRequest(url: URL(string: Self.apiBase + path)!)
+    private func request(_ url: String, form: [(String, String)]? = nil) -> URLRequest {
+        var r = URLRequest(url: URL(string: url)!)
         r.httpMethod = form == nil ? "GET" : "POST"
         r.setValue(KSocialHTTP.userAgent, forHTTPHeaderField: "User-Agent")
         r.setValue("*/*", forHTTPHeaderField: "Accept")
@@ -66,9 +75,18 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         return r
     }
 
+    /** An API call, by its path under /api/v1/. */
     private func call(_ path: String, form: [(String, String)]? = nil) async throws -> JSON {
-        let (data, response) = try await transport.send(request(path, form: form))
-        jar.update(from: response)
+        try await call(url: Self.apiBase + path, form: form)
+    }
+
+    private func call(url: String, form: [(String, String)]? = nil) async throws -> JSON {
+        let (data, response) = try await transport.send(request(url, form: form))
+        if let live = await transport.liveCookies() {
+            jar.replace(with: live)
+        } else {
+            jar.update(from: response)
+        }
         if let claim = response.value(forHTTPHeaderField: "x-ig-set-www-claim"), !claim.isEmpty {
             lock.sync { wwwClaim = claim }
         }
@@ -128,29 +146,32 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
 
     func profile() async throws -> Profile {
         var profile = Profile(userID: userID, username: "", displayName: "")
+        // The Edit profile page's data: who is signed in.
         do {
-            let user = try await call("users/\(userID)/info/")["user"]
-            profile.username = user["username"].text ?? ""
-            profile.displayName = user["full_name"].string ?? ""
-            profile.avatarURL = (user["hd_profile_pic_url_info"]["url"].text ?? user["profile_pic_url"].text).flatMap(URL.init(string:))
-            profile.followerCount = user["follower_count"].int
-            profile.followingCount = user["following_count"].int
-        } catch let error as SocialError where !error.stopsBatch {
-            // Fall through to the settings page's data, which every web session can read.
-        }
-        if profile.username.isEmpty {
             let form = try await call("accounts/edit/web_form_data/")["form_data"]
             profile.username = form["username"].text ?? ""
-            if profile.displayName.isEmpty { profile.displayName = form["first_name"].string ?? "" }
+            profile.displayName = form["first_name"].string ?? ""
+        } catch let error as SocialError where error != .sessionExpired && error != .challengeRequired {
+            // Try the next way.
         }
-        if profile.followerCount == nil, !profile.username.isEmpty,
-           let user = try? await call("users/web_profile_info/?username=\(KSocialHTTP.encode(profile.username))")["data"]["user"] {
+        // The profile page's data: the counts and the picture.
+        if !profile.username.isEmpty,
+           let user = try? await call("users/web_profile_info/?username=\(KSocialHTTP.encode(profile.username))")["data"]["user"],
+           !user.isNull {
             profile.followerCount = user["edge_followed_by"]["count"].int
             profile.followingCount = user["edge_follow"]["count"].int
-            if profile.avatarURL == nil {
-                profile.avatarURL = (user["profile_pic_url_hd"].text ?? user["profile_pic_url"].text).flatMap(URL.init(string:))
-            }
+            profile.avatarURL = (user["profile_pic_url_hd"].text ?? user["profile_pic_url"].text).flatMap(URL.init(string:))
             if profile.displayName.isEmpty { profile.displayName = user["full_name"].string ?? "" }
+        }
+        // The app API's user info, as a last resort.
+        if profile.username.isEmpty || profile.followerCount == nil {
+            if let user = try? await call("users/\(userID)/info/")["user"], !user.isNull {
+                if profile.username.isEmpty { profile.username = user["username"].text ?? "" }
+                if profile.displayName.isEmpty { profile.displayName = user["full_name"].string ?? "" }
+                profile.avatarURL = profile.avatarURL ?? (user["hd_profile_pic_url_info"]["url"].text ?? user["profile_pic_url"].text).flatMap(URL.init(string:))
+                profile.followerCount = profile.followerCount ?? user["follower_count"].int
+                profile.followingCount = profile.followingCount ?? user["following_count"].int
+            }
         }
         guard !profile.username.isEmpty else { throw SocialError.decoding("Instagram didn't say who is signed in.") }
         return profile
@@ -172,7 +193,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         progress(SyncProgress(phase: phase, loaded: 0, expected: expected))
         for _ in 0..<Self.maxPages {
             try Task.checkCancellation()
-            var items: [(String, String)] = [("count", "50")]
+            var items: [(String, String)] = [("count", String(Self.pageSize))]
             if kind == "followers" { items.append(("search_surface", "follow_list_page")) }
             if let maxID { items.append(("max_id", maxID)) }
             let json: JSON
@@ -220,18 +241,37 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
 
     func unfollow(_ user: SocialUser) async throws {
         let id = try await resolveID(user)
-        _ = try await call("friendships/destroy/\(id)/", form: [
-            ("container_module", "profile"),
-            ("nav_chain", "PolarisProfileRoot:profilePage:1:via_cold_start"),
-            ("user_id", id),
-        ])
+        do {
+            _ = try await call("friendships/destroy/\(id)/", form: [
+                ("container_module", "profile"),
+                ("nav_chain", "PolarisProfilePostsTabRoot:profilePage:1:via_cold_start"),
+                ("user_id", id),
+            ])
+        } catch let error as SocialError where Self.isMissingEndpoint(error) {
+            // The older web endpoint.
+            _ = try await call(url: Self.site + "web/friendships/\(id)/unfollow/", form: [])
+        }
     }
 
     func removeFollower(_ user: SocialUser) async throws {
         let id = try await resolveID(user)
-        _ = try await call("friendships/remove_follower/\(id)/", form: [
-            ("container_module", "profile"),
-            ("user_id", id),
-        ])
+        do {
+            _ = try await call("web/friendships/\(id)/remove_follower/", form: [])
+        } catch let error as SocialError where Self.isMissingEndpoint(error) {
+            // The app API's version.
+            _ = try await call("friendships/remove_follower/\(id)/", form: [
+                ("container_module", "profile"),
+                ("user_id", id),
+            ])
+        }
+    }
+
+    /** An endpoint Instagram has moved or retired, as opposed to a refusal. */
+    static func isMissingEndpoint(_ error: SocialError) -> Bool {
+        switch error {
+        case .notFound: return true
+        case .http(let code, _): return code == 404 || code == 405
+        default: return false
+        }
     }
 }

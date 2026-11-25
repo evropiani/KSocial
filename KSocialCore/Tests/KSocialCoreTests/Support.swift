@@ -25,10 +25,14 @@ final class MockTransport: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [URLRequest] = []
     private let handler: (URLRequest) -> Reply
+    /** Cookies the transport keeps itself, like a web view; nil for a plain one. */
+    var live: [String: String]?
 
     init(_ handler: @escaping (URLRequest) -> Reply) {
         self.handler = handler
     }
+
+    func liveCookies() async -> [String: String]? { lock.sync { live } }
 
     var requests: [URLRequest] { lock.sync { _requests } }
 
@@ -55,6 +59,7 @@ final class FakeClient: SocialClient, @unchecked Sendable {
     let platform: Platform
     var cookies: [String: String]
     var profileResult: Profile
+    var profileError: SocialError?
     var followerList: [SocialUser] = []
     var followingList: [SocialUser] = []
     /** Errors to throw for particular user ids. */
@@ -70,7 +75,10 @@ final class FakeClient: SocialClient, @unchecked Sendable {
 
     var acted: [(BatchAction, String)] { lock.sync { _acted } }
 
-    func profile() async throws -> Profile { profileResult }
+    func profile() async throws -> Profile {
+        if let profileError { throw profileError }
+        return profileResult
+    }
 
     func followers(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
         progress(SyncProgress(phase: .followers, loaded: followerList.count, expected: expected))

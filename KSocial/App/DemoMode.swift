@@ -42,9 +42,43 @@ enum DemoMode {
 
     /** Things that happen after the screen is up. */
     static func afterLaunch(_ model: AppModel) {
+        if screen == "webtest" {
+            Task { await webTest() }
+            return
+        }
         guard screen == "batch", let account = model.selectedAccount,
               let users = model.relationships[account.id]?.notFollowingBack else { return }
         try? model.startBatch(.unfollow, users: Array(users.prefix(12)), accountID: account.id)
+    }
+
+    /**
+     * Sends one real request to Instagram through the hidden web view, signed
+     * out, and writes what came back to Documents/webtest.txt for CI to read:
+     * proof the web view loads, fetch() runs and the reply comes back whole.
+     */
+    static func webTest() async {
+        let transport = WebTransport(platform: .instagram, cookies: [:])
+        var request = URLRequest(url: URL(string: "https://www.instagram.com/api/v1/users/web_profile_info/?username=instagram")!)
+        request.setValue(InstagramClient.appID, forHTTPHeaderField: "X-IG-App-ID")
+        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        request.setValue("dropped=yes", forHTTPHeaderField: "Cookie")
+        var lines: [String] = []
+        let started = Date()
+        do {
+            let (data, response) = try await transport.send(request)
+            lines.append("status \(response.statusCode)")
+            lines.append("url \(response.url?.absoluteString ?? "-")")
+            lines.append("content-type \(response.value(forHTTPHeaderField: "Content-Type") ?? "-")")
+            lines.append("bytes \(data.count)")
+            lines.append("body \(String(decoding: data.prefix(240), as: UTF8.self))")
+            let cookies = await transport.liveCookies() ?? [:]
+            lines.append("cookies \(cookies.keys.sorted().joined(separator: ","))")
+        } catch {
+            lines.append("error \(error)")
+        }
+        lines.append(String(format: "seconds %.1f", Date().timeIntervalSince(started)))
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("webtest.txt")
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
     nonisolated static let names = [

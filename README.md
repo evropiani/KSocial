@@ -45,10 +45,18 @@ lists of a personal account or to unfollow for you (X charges for its API and
 has no "remove follower" at all). So KSocial does what their websites do:
 
 1. You sign in on the platform's own page, inside KSocial (a private web view
-   per sign-in). Your password goes only to Instagram or X.
+   per sign-in). Your password goes only to Instagram or X. **Passkeys can't
+   be used inside apps** (iOS allows them only in apps the site has
+   approved): if Instagram offers yours, choose "Try another way" and use
+   your password.
 2. KSocial keeps the session cookies in the **keychain** (this iPhone only, not
    in backups) and makes the same requests instagram.com and x.com make in
    Safari, with your session.
+   - **Instagram** turns away requests that don't come from a browser, so
+     they're sent from inside a hidden web view on instagram.com with
+     `fetch()`: Safari's own requests, with its cookies, headers and
+     connection. Only endpoints the website itself uses are called.
+   - **X** accepts direct requests, which are sent the usual way.
 3. Lists, snapshots and changes are stored as files in the app's own storage.
    There is no KSocial server and nothing is sent anywhere else.
 
@@ -89,8 +97,9 @@ Requires iOS 17 or later.
 
 Open `KSocial.xcodeproj` in Xcode 16 or later and run the **KSocial** scheme.
 
-- `KSocial/` is the app: SwiftUI screens, the theme, the sign-in web view and
-  the keychain.
+- `KSocial/` is the app: SwiftUI screens, the theme, the sign-in web view,
+  the hidden web view that sends Instagram's requests (`Data/WebTransport.swift`)
+  and the keychain.
 - `KSocialCore/` is everything else, with no UI: the Instagram and X clients,
   snapshots and what they say, the batch runner, export and import. The app
   compiles these sources directly; the package exists so they can be tested:
@@ -103,6 +112,8 @@ Open `KSocial.xcodeproj` in Xcode 16 or later and run the **KSocial** scheme.
 
 CI (`.github/workflows/ios.yml`) runs the core tests, builds for the
 simulator, takes screenshots of a demo account in light, dark and Midnight
-(pushed to the `ci-screenshots` branch), builds the IPA, and on the default
-branch (or a manual run) publishes the release.
+(pushed to the `ci-screenshots` branch), sends one real request to Instagram
+through the hidden web view as a self-test (its result is in the log and in
+`webtest.txt` on that branch), builds the IPA, and on the default branch (or a
+manual run) publishes the release.
 

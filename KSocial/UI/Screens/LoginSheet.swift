@@ -46,7 +46,7 @@ struct LoginSheet: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                Text("You're on \(platform == .instagram ? "instagram.com" : "x.com"). Your password goes only to \(platform.name); KSocial keeps the sign-in on this iPhone.")
+                Text(note)
                     .font(.caption)
                     .foregroundStyle(c.ink2)
                     .multilineTextAlignment(.center)
@@ -63,6 +63,12 @@ struct LoginSheet: View {
             }
         }
         .interactiveDismissDisabled(checking)
+    }
+
+    private var note: String {
+        let site = platform == .instagram ? "instagram.com" : "x.com"
+        // Passkeys only work in apps the site has approved, so inside KSocial it has to be the password.
+        return "You're on \(site). Your password goes only to \(platform.name). Passkeys can't be used inside apps: if \(platform.name) offers one, choose \"Try another way\" and use your password."
     }
 
     private func finish(with cookies: [String: String]) async {
@@ -135,14 +141,22 @@ struct WebLoginView: UIViewRepresentable {
 
         private func check(_ store: WKHTTPCookieStore) async {
             guard !delivered else { return }
-            let cookies = await store.allCookies()
-            var values: [String: String] = [:]
-            for cookie in cookies where platform.ownsCookieDomain(cookie.domain) {
-                values[cookie.name] = cookie.value
-            }
+            var values = await read(store)
             guard !delivered, platform.requiredCookies.allSatisfy({ !(values[$0] ?? "").isEmpty }) else { return }
             delivered = true
+            // The site sets and rotates a few more cookies right after signing in; let it finish.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let settled = await read(store)
+            if platform.requiredCookies.allSatisfy({ !(settled[$0] ?? "").isEmpty }) { values = settled }
             onSignedIn(values)
+        }
+
+        private func read(_ store: WKHTTPCookieStore) async -> [String: String] {
+            var values: [String: String] = [:]
+            for cookie in await store.allCookies() where platform.ownsCookieDomain(cookie.domain) {
+                values[cookie.name] = cookie.value
+            }
+            return values
         }
     }
 }

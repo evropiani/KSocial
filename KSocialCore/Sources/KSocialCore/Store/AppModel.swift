@@ -104,14 +104,18 @@ final class AppModel {
      */
     @discardableResult
     func signIn(platform: Platform, cookies: [String: String]) async throws -> Account {
+        guard let userID = platform.userID(fromCookies: cookies) else { throw SocialError.sessionExpired }
         let client = try makeClient(platform, cookies)
-        let profile = try await client.profile()
+        // The sign-in itself worked once the cookies are there. If the profile
+        // can't be read just now, the account is added anyway and the next
+        // sync fills in the name.
+        let profile = try await profileIfPossible(client) ?? Profile(userID: userID, username: "", displayName: "")
         let id = "\(platform.rawValue)-\(profile.userID)"
         secrets.setCookies(client.cookies, for: id)
         if account(id) != nil {
             update(id) {
-                $0.username = profile.username
-                $0.displayName = profile.displayName
+                if !profile.username.isEmpty { $0.username = profile.username }
+                if !profile.displayName.isEmpty { $0.displayName = profile.displayName }
                 $0.avatarURL = profile.avatarURL ?? $0.avatarURL
                 $0.followerCount = profile.followerCount ?? $0.followerCount
                 $0.followingCount = profile.followingCount ?? $0.followingCount
@@ -139,10 +143,23 @@ final class AppModel {
         return account(id)!
     }
 
+    /** The profile, or nil when it can't be read for any reason but a dead session. */
+    private func profileIfPossible(_ client: SocialClient) async throws -> Profile? {
+        do {
+            return try await client.profile()
+        } catch let error as SocialError where error == .sessionExpired || error == .challengeRequired {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
+
     /** A data download imported before signing in becomes the new account's first snapshot. */
     private func adoptImportedData(into account: Account) {
         let key = account.username.lowercased()
-        guard let imported = accounts.first(where: {
+        guard !key.isEmpty, let imported = accounts.first(where: {
             $0.platform == account.platform && $0.session == .none && $0.username.lowercased() == key && $0.id != account.id
         }) else { return }
         if let snapshot = snapshots[imported.id] {
@@ -226,16 +243,19 @@ final class AppModel {
         do {
             let c = try makeClient(platform, cookies)
             client = c
-            let profile = try await c.profile()
-            update(id) {
-                $0.username = profile.username
-                $0.displayName = profile.displayName.isEmpty ? $0.displayName : profile.displayName
-                $0.avatarURL = profile.avatarURL ?? $0.avatarURL
-                $0.followerCount = profile.followerCount ?? $0.followerCount
-                $0.followingCount = profile.followingCount ?? $0.followingCount
+            // The lists are what matter; a profile that can't be read just now doesn't stop them.
+            if let profile = try await profileIfPossible(c) {
+                update(id) {
+                    if !profile.username.isEmpty { $0.username = profile.username }
+                    $0.displayName = profile.displayName.isEmpty ? $0.displayName : profile.displayName
+                    $0.avatarURL = profile.avatarURL ?? $0.avatarURL
+                    $0.followerCount = profile.followerCount ?? $0.followerCount
+                    $0.followingCount = profile.followingCount ?? $0.followingCount
+                }
             }
-            let followers = try await c.followers(expected: profile.followerCount, progress: report)
-            let following = try await c.following(expected: profile.followingCount, progress: report)
+            let expected = account(id)
+            let followers = try await c.followers(expected: expected?.followerCount, progress: report)
+            let following = try await c.following(expected: expected?.followingCount, progress: report)
             try Task.checkCancellation()
             record(Snapshot(takenAt: Date(), source: .live, followers: followers, following: following), for: id)
             update(id) { $0.lastSyncedAt = Date() }

@@ -17,7 +17,21 @@ struct KSocialApp: App {
             return
         }
         #endif
-        _model = State(initialValue: AppModel(secrets: KeychainSecretStore()))
+        _model = State(initialValue: AppModel(secrets: KeychainSecretStore(), makeClient: KSocialApp.makeClient))
+    }
+
+    /**
+     * Instagram only answers requests that come from a browser, so its client
+     * sends them through a hidden web view on instagram.com (WebTransport).
+     * X answers direct requests.
+     */
+    nonisolated static func makeClient(_ platform: Platform, _ cookies: [String: String]) throws -> SocialClient {
+        switch platform {
+        case .instagram:
+            return try InstagramClient(cookies: cookies, transport: WebTransport(platform: .instagram, cookies: cookies))
+        case .x:
+            return try XClient(cookies: cookies)
+        }
     }
 
     var body: some Scene {

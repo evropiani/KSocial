@@ -6,6 +6,16 @@ import FoundationNetworking
 /** Sends a request; a seam for tests. */
 protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    /**
+     * The session's cookies as they stand now, for a transport that keeps
+     * them itself (a web view does: it applies Set-Cookie on its own and
+     * doesn't show it). Nil for one that doesn't.
+     */
+    func liveCookies() async -> [String: String]?
+}
+
+extension HTTPTransport {
+    func liveCookies() async -> [String: String]? { nil }
 }
 
 struct URLSessionTransport: HTTPTransport {
@@ -99,6 +109,12 @@ final class CookieJar: @unchecked Sendable {
 
     subscript(name: String) -> String? {
         lock.sync { values[name] }
+    }
+
+    /** Takes over a transport's own cookies wholesale. */
+    func replace(with cookies: [String: String]) {
+        guard !cookies.isEmpty else { return }
+        lock.sync { values = cookies }
     }
 
     var header: String {

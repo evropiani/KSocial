@@ -188,9 +188,43 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.relationships[live.id]?.lostFollowers.map(\.username), ["ben"])
     }
 
+    func testSignInAndSyncSurviveAnUnreadableProfile() async throws {
+        let model = makeModel()
+        client.profileError = .rateLimited(retryAfter: nil)
+        let account = try await model.signIn(platform: .instagram, cookies: ["sessionid": "s", "ds_user_id": "9", "csrftoken": "c"])
+        XCTAssertEqual(account.id, "instagram-9")
+        XCTAssertEqual(account.session, .active)
+        XCTAssertEqual(account.username, "")
+
+        client.followerList = [user("a")]
+        client.followingList = [user("a"), user("b")]
+        model.sync(account.id)
+        await waitForSync(model, account.id)
+        XCTAssertEqual(model.syncs[account.id], .idle)
+        XCTAssertEqual(model.relationships[account.id]?.notFollowingBack.map(\.id), ["b"])
+
+        // Once the profile answers, the name fills in.
+        client.profileError = nil
+        model.sync(account.id)
+        await waitForSync(model, account.id)
+        XCTAssertEqual(model.account(account.id)?.username, "me")
+    }
+
+    func testSignInStillFailsOnADeadSession() async {
+        let model = makeModel()
+        client.profileError = .sessionExpired
+        do {
+            _ = try await model.signIn(platform: .instagram, cookies: client.cookies)
+            XCTFail("expected a failure")
+        } catch {
+            XCTAssertEqual(error as? SocialError, .sessionExpired)
+        }
+        XCTAssertTrue(model.accounts.isEmpty)
+    }
+
     func testKeepListAndRemoval() async throws {
         let model = makeModel()
-        let account = try await model.signIn(platform: .x, cookies: client.cookies)
+        let account = try await model.signIn(platform: .x, cookies: ["auth_token": "a", "ct0": "c", "twid": "u%3D1"])
         let u = user("7")
         model.toggleKeep(u, in: account.id)
         XCTAssertTrue(model.isKept(u, in: account.id))
