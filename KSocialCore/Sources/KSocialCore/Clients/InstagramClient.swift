@@ -20,6 +20,9 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
     let userID: String
     private let jar: CookieJar
     private let transport: HTTPTransport
+    /** Opens instagram.com's pages to act the way a person does; nil where there's no browser. */
+    private let pages: PageDriver?
+    private var ownUsername: String?
     private let sleep: Sleeper
     private let pageDelay: ClosedRange<Double>
     private let lock = NSLock()
@@ -40,6 +43,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
     init(
         cookies: [String: String],
         transport: HTTPTransport = URLSessionTransport(),
+        pages: PageDriver? = nil,
         sleep: @escaping Sleeper = realSleeper,
         pageDelay: ClosedRange<Double> = 1.5...3.5
     ) throws {
@@ -49,6 +53,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         self.userID = id
         self.jar = CookieJar(cookies)
         self.transport = transport
+        self.pages = pages
         self.sleep = sleep
         self.pageDelay = pageDelay
     }
@@ -191,6 +196,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
             }
         }
         guard !profile.username.isEmpty else { throw SocialError.decoding("Instagram didn't say who is signed in.") }
+        lock.sync { ownUsername = profile.username }
         return profile
     }
 
@@ -297,9 +303,9 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
      * Instagram moves these, and answers a retired one with 404 or 400; a
      * refusal (a block, a rate limit, a signed-out session) stops at once.
      */
-    private func act(_ what: String, _ attempts: [Attempt]) async throws {
+    private func act(_ what: String, earlier: [String] = [], _ attempts: [Attempt]) async throws {
         await warmUp()
-        var answers: [String] = []
+        var answers = earlier
         for attempt in attempts {
             do {
                 let json = try await call(url: attempt.url, form: attempt.form)
@@ -324,14 +330,30 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         switch error {
         case .notFound: return "404"
         case .http(let code, let message): return message.isEmpty ? "\(code)" : "\(code) \(message)"
-        case .decoding: return "a web page instead of data"
+        case .decoding(let message): return message.hasPrefix("Instagram sent a web page") ? "a web page instead of data" : message
         default: return error.localizedDescription
         }
     }
 
+    /**
+     * Unfollows on the person's profile page (Following, then Unfollow), the
+     * way the website does it now; the API endpoints are tried after that,
+     * in case the page couldn't be used.
+     */
     func unfollow(_ user: SocialUser) async throws {
+        var earlier: [String] = []
+        if let pages, !user.username.isEmpty {
+            do {
+                try await onPage(pages, InstagramPageScripts.unfollow,
+                                 url: Self.pageURL(user.username + "/"), user: user,
+                                 done: ["unfollowed", "notFollowing"], requestHint: "unfollow", relation: "following")
+                return
+            } catch let error as SocialError where Self.worthAnotherWay(error) {
+                earlier.append(Self.shortly(error))
+            }
+        }
         let id = try await resolveID(user)
-        try await act("unfollow \(user.handle)", [
+        try await act("unfollow \(user.handle)", earlier: earlier, [
             Attempt(url: Self.apiBase + "friendships/destroy/\(id)/", form: [
                 ("container_module", "profile"),
                 ("nav_chain", "PolarisProfilePostsTabRoot:profilePage:1:via_cold_start"),
@@ -341,10 +363,23 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         ])
     }
 
+    /** Removes in your followers list (search, Remove, Remove), then tries the API endpoints. */
     func removeFollower(_ user: SocialUser) async throws {
+        var earlier: [String] = []
+        if let pages, !user.username.isEmpty {
+            do {
+                let me = try await myUsername()
+                try await onPage(pages, InstagramPageScripts.removeFollower,
+                                 url: Self.pageURL(me + "/followers/"), user: user,
+                                 done: ["removed"], requestHint: "remove", relation: "followed_by")
+                return
+            } catch let error as SocialError where Self.worthAnotherWay(error) {
+                earlier.append(Self.shortly(error))
+            }
+        }
         let id = try await resolveID(user)
         let stillFollows: (JSON) -> Bool = { $0["friendship_status"]["followed_by"].bool != true }
-        try await act("remove \(user.handle)", [
+        try await act("remove \(user.handle)", earlier: earlier, [
             Attempt(url: Self.apiBase + "web/friendships/\(id)/remove_follower/", form: [], took: stillFollows),
             Attempt(url: Self.apiBase + "friendships/remove_follower/\(id)/", form: [
                 ("container_module", "profile"),
@@ -352,5 +387,70 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
             ], took: stillFollows),
             Attempt(url: Self.site + "web/friendships/\(id)/remove_follower/", form: [], took: stillFollows),
         ])
+    }
+
+    /** A page of the site, in English so the scripts find the buttons. */
+    static func pageURL(_ path: String) -> URL {
+        URL(string: site + path + "?hl=en")!
+    }
+
+    private func myUsername() async throws -> String {
+        if let known = lock.sync({ ownUsername }) { return known }
+        return try await profile().username
+    }
+
+    /**
+     * Opens a page and runs one of the scripts there. Instagram's own code
+     * makes the request; the script reports what the page showed and which
+     * requests went out, all of which goes in the request log.
+     */
+    private func onPage(_ pages: PageDriver, _ script: String, url: URL, user: SocialUser,
+                        done: Set<String>, requestHint: String, relation: String) async throws {
+        let result: JSON
+        do {
+            result = try await pages.run(script, at: url, arguments: ["username": user.username])
+        } catch {
+            let failure = (error as? SocialError) ?? .network(error.localizedDescription)
+            RequestLog.shared.add(platform: .instagram, method: "PAGE", url: url, status: nil, note: failure.localizedDescription)
+            throw failure
+        }
+        let state = result["state"].text ?? "no answer"
+        let detail = result["detail"].string ?? ""
+        let seen = result["requests"].array
+        let madeIt = seen.contains { r in
+            let what = ((r["p"].text ?? "") + " " + (r["n"].text ?? "")).lowercased()
+            return r["m"].text == "POST" && (r["s"].int ?? 0) == 200 && (what.contains(requestHint) || what.contains("destroy"))
+        }
+        let requests = seen.map { r -> String in
+            let name = r["n"].text.map { " \($0)" } ?? ""
+            return "\(r["m"].text ?? "?") \(r["p"].text ?? "?")\(name) → \(r["s"].int ?? 0)"
+        }
+        var note = state + (detail.isEmpty ? "" : ": \(detail)")
+        if !requests.isEmpty { note += " | Instagram sent: " + requests.joined(separator: "; ") }
+        let ok = done.contains(state)
+        RequestLog.shared.add(platform: .instagram, method: "PAGE", url: url, status: ok ? 200 : nil, note: note)
+        if ok { return }
+        switch state {
+        case "blocked":
+            throw SocialError.actionBlocked("Instagram: \(detail)")
+        case "challenge":
+            throw SocialError.challengeRequired
+        case "unsure":
+            // The page didn't visibly change; ask Instagram directly before calling it either way.
+            if madeIt { return }
+            if let changed = await relationChanged(user, relation), changed { return }
+            throw SocialError.decoding("the page didn't change after the tap")
+        default:
+            throw SocialError.decoding("on the page: \(note)")
+        }
+    }
+
+    /** Whether Instagram now shows the relation (following / followed_by) as gone; nil when it won't say. */
+    private func relationChanged(_ user: SocialUser, _ relation: String) async -> Bool? {
+        guard !user.id.hasPrefix("u:"),
+              let json = try? await call("friendships/show/\(user.id)/"),
+              let value = json[relation].bool
+        else { return nil }
+        return !value
     }
 }

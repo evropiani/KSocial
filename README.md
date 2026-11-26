@@ -56,6 +56,13 @@ has no "remove follower" at all). So KSocial does what their websites do:
      they're sent from inside a hidden web view on instagram.com with
      `fetch()`: Safari's own requests, with its cookies, headers and
      connection. Only endpoints the website itself uses are called.
+   - **Unfollowing and removing followers on Instagram** happen on the
+     website's own pages, in a second hidden web view: KSocial opens the
+     person's profile and taps Following → Unfollow, or opens your followers,
+     searches for the name and taps Remove → Remove. Instagram's own code then
+     sends whatever request it currently uses, so changes to its internal API
+     don't break KSocial. The requests the page made are noted in the request
+     log. A Remove is only tapped in a row that holds that one person.
    - **X** accepts direct requests, which are sent the usual way.
 3. Lists, snapshots and changes are stored as files in the app's own storage.
    There is no KSocial server and nothing is sent anywhere else.
@@ -121,7 +128,12 @@ Open `KSocial.xcodeproj` in Xcode 16 or later and run the **KSocial** scheme.
   swift test --package-path KSocialCore
   ```
 
-  (This also runs on Linux.)
+  (This also runs on Linux.) The page scripts used on instagram.com are
+  tested against mock pages with jsdom:
+
+  ```sh
+  cd KSocialCore/Tests/PageScripts && npm install && npm test
+  ```
 
 CI (`.github/workflows/ios.yml`) runs the core tests, builds for the
 simulator, takes screenshots of a demo account in light, dark and Midnight

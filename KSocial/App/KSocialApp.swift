@@ -21,14 +21,16 @@ struct KSocialApp: App {
     }
 
     /**
-     * Instagram only answers requests that come from a browser, so its client
-     * sends them through a hidden web view on instagram.com (WebTransport).
-     * X answers direct requests.
+     * Instagram only answers requests that come from a browser, and takes
+     * unfollows and removals only from its own pages, so its client works
+     * through a hidden browser on instagram.com (WebTransport): requests
+     * from inside it, actions on the site's pages. X answers direct requests.
      */
     nonisolated static func makeClient(_ platform: Platform, _ cookies: [String: String]) throws -> SocialClient {
         switch platform {
         case .instagram:
-            return try InstagramClient(cookies: cookies, transport: WebTransport(platform: .instagram, cookies: cookies))
+            let browser = WebTransport(platform: .instagram, cookies: cookies)
+            return try InstagramClient(cookies: cookies, transport: browser, pages: browser)
         case .x:
             return try XClient(cookies: cookies)
         }

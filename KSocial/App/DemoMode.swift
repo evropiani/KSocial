@@ -76,6 +76,18 @@ enum DemoMode {
         } catch {
             lines.append("error \(error)")
         }
+        // A real profile page and the unfollow script, signed out: it can only
+        // look (there's no Following button to tap), which is the point.
+        do {
+            let page = try await transport.run(InstagramPageScripts.unfollow, at: InstagramClient.pageURL("instagram/"),
+                                               arguments: ["username": "instagram"])
+            lines.append("page state \(page["state"].text ?? "-")")
+            lines.append("page path \(page["path"].text ?? "-")")
+            lines.append("page detail \(page["detail"].string ?? "")")
+            lines.append("page requests \(page["requests"].array.count)")
+        } catch {
+            lines.append("page error \(error)")
+        }
         lines.append(String(format: "seconds %.1f", Date().timeIntervalSince(started)))
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("webtest.txt")
         try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)

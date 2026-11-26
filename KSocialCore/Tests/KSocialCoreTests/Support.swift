@@ -112,3 +112,22 @@ func freshDefaults() -> UserDefaults {
     d.removePersistentDomain(forName: name)
     return d
 }
+
+/** Pretends to be the hidden web view: answers each page with a canned result. */
+final class FakePages: PageDriver, @unchecked Sendable {
+    struct Run { let script: String; let url: URL; let arguments: [String: String] }
+    private let lock = NSLock()
+    private var _runs: [Run] = []
+    private let answer: (URL) -> String
+
+    init(_ answer: @escaping (URL) -> String) {
+        self.answer = answer
+    }
+
+    var runs: [Run] { lock.sync { _runs } }
+
+    func run(_ script: String, at url: URL, arguments: [String: String]) async throws -> JSON {
+        lock.sync { _runs.append(Run(script: script, url: url, arguments: arguments)) }
+        return try JSON(data: Data(answer(url).utf8))
+    }
+}
