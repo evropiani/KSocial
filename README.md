@@ -22,8 +22,19 @@ whatever you can tap.
   all), confirm, and KSocial works through them one at a time. Swipe a row for
   a single one.
 - **Keep list**: swipe right on someone to keep them; Select all skips them.
+- **Other people's followers and following.** Tap anyone in a list to look
+  through their followers and following, loaded a couple of hundred at a time
+  (Load more, or Load all). Search, select, and export the usernames. People
+  you already follow, or who follow you, are marked. Tap someone there to go
+  one step further.
 - **Export** any list, or just the selection, as CSV (opens in Numbers or
-  Excel), JSON or plain usernames, through the share sheet.
+  Excel), JSON or a text file of usernames, one per line:
+
+  ```
+  @name1
+  @name2
+  @name3
+  ```
 - **Import a data download** instead of signing in: Instagram's "Download
   your information" (JSON) or X's archive. The lists, non-followers and
   exports all work from it.

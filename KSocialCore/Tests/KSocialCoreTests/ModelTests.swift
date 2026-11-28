@@ -129,7 +129,8 @@ final class ExportTests: XCTestCase {
         let json = try JSON(data: Exporter.data(users, platform: .x, format: .json))
         XCTAssertEqual(json[0]["user_id"].string, "9")
         XCTAssertEqual(json[0]["profile_url"].string, "https://x.com/i/user/9")
-        XCTAssertEqual(Exporter.text([user("1", "a"), SocialUser(id: "2", username: "")]), "a\n2\n")
+        XCTAssertEqual(Exporter.text([user("1", "a"), SocialUser(id: "2", username: "")]), "@a\n2\n")
+        XCTAssertEqual(Exporter.text([]), "")
     }
 
     func testFileName() {
@@ -138,6 +139,8 @@ final class ExportTests: XCTestCase {
         let date = Calendar.current.date(from: c)!
         XCTAssertEqual(Exporter.fileName(platform: .instagram, username: "jane.doe", kind: .notFollowingBack, format: .csv, date: date),
                        "ksocial-instagram-jane.doe-not-following-back-2026-11-25.csv")
+        XCTAssertEqual(Exporter.fileName(platform: .x, username: "bob", side: .following, format: .txt, date: date),
+                       "ksocial-x-bob-following-2026-11-25.txt")
     }
 }
 

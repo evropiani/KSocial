@@ -12,7 +12,7 @@ enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .csv: return "CSV (spreadsheet)"
         case .json: return "JSON"
-        case .txt: return "Text (usernames)"
+        case .txt: return "Text (@usernames)"
         }
     }
 }
@@ -69,18 +69,29 @@ enum Exporter {
         return (try? encoder.encode(JSON.array(rows))) ?? Data("[]".utf8)
     }
 
+    /** One per line, as "@name"; someone known only by id (from an X archive) as the bare id. */
     static func text(_ users: [SocialUser]) -> String {
-        users.map { $0.username.isEmpty ? $0.id : $0.username }.joined(separator: "\n") + "\n"
+        guard !users.isEmpty else { return "" }
+        return users.map { $0.username.isEmpty ? $0.id : "@" + $0.username }.joined(separator: "\n") + "\n"
     }
 
     /** "ksocial-instagram-jane-not-following-back-2026-11-25.csv" */
     static func fileName(platform: Platform, username: String, kind: ListKind, format: ExportFormat, date: Date = Date()) -> String {
+        fileName(platform: platform, username: username, list: kind.slug, format: format, date: date)
+    }
+
+    /** "ksocial-instagram-bob-followers-2026-11-27.txt", for someone else's list. */
+    static func fileName(platform: Platform, username: String, side: ListSide, format: ExportFormat, date: Date = Date()) -> String {
+        fileName(platform: platform, username: username, list: side.rawValue, format: format, date: date)
+    }
+
+    private static func fileName(platform: Platform, username: String, list: String, format: ExportFormat, date: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = .current
         f.dateFormat = "yyyy-MM-dd"
         let safe = username.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }
-        let name = ["ksocial", platform.rawValue, safe.isEmpty ? nil : safe, kind.slug, f.string(from: date)]
+        let name = ["ksocial", platform.rawValue, safe.isEmpty ? nil : safe, list, f.string(from: date)]
             .compactMap { $0 }
             .joined(separator: "-")
         return "\(name).\(format.fileExtension)"

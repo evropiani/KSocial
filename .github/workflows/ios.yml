@@ -96,9 +96,9 @@ jobs:
               xcrun simctl io "$UDID" screenshot "shots/$look-$screen.png" || true
             done
           }
-          shoot light welcome overview notback followers settings batch
+          shoot light welcome overview notback followers settings batch person
           shoot dark overview notback settings
-          shoot midnight welcome overview notback settings
+          shoot midnight welcome overview notback settings person
           # The hidden web view that sends Instagram's requests, against the real site.
           xcrun simctl terminate "$UDID" app.ksocial.ios || true
           DATA=$(xcrun simctl get_app_container "$UDID" app.ksocial.ios data)

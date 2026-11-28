@@ -64,6 +64,12 @@ final class FakeClient: SocialClient, @unchecked Sendable {
     var followingList: [SocialUser] = []
     /** Errors to throw for particular user ids. */
     var failures: [String: SocialError] = [:]
+    /** Other people's lists, by their id. */
+    var theirs: [String: [ListSide: [SocialUser]]] = [:]
+    var lookups: [String: Profile] = [:]
+    var listError: SocialError?
+    private var _listCalls = 0
+    var listCalls: Int { lock.sync { _listCalls } }
     private let lock = NSLock()
     private var _acted: [(BatchAction, String)] = []
 
@@ -97,6 +103,28 @@ final class FakeClient: SocialClient, @unchecked Sendable {
     func removeFollower(_ user: SocialUser) async throws {
         if let e = failures[user.id] { throw e }
         lock.sync { _acted.append((.removeFollower, user.id)) }
+    }
+
+    func lookup(_ user: SocialUser) async throws -> Profile {
+        guard let found = lookups[user.id] ?? lookups[user.username] else { throw SocialError.notFound }
+        return found
+    }
+
+    /** Pages of 50; the cursor is the index to carry on from. */
+    func list(_ side: ListSide, of userID: String, after cursor: String?, upTo limit: Int,
+              progress: @escaping @Sendable (Int) -> Void) async throws -> ListChunk {
+        lock.sync { _listCalls += 1 }
+        if let listError { throw listError }
+        let everyone = theirs[userID]?[side] ?? []
+        var index = Int(cursor ?? "0") ?? 0
+        var users: [SocialUser] = []
+        while index < everyone.count {
+            users += everyone[index..<min(index + 50, everyone.count)]
+            index += 50
+            progress(users.count)
+            if users.count >= limit { break }
+        }
+        return ListChunk(users: users, next: index < everyone.count ? String(index) : nil)
     }
 }
 

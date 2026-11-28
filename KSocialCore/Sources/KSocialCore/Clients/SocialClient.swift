@@ -1,6 +1,6 @@
 import Foundation
 
-/** The signed-in user's own profile, as a platform reports it. */
+/** A profile as a platform reports it: the signed-in user's own, or anyone's. */
 struct Profile: Equatable, Sendable {
     var userID: String
     var username: String
@@ -24,6 +24,21 @@ struct SyncProgress: Equatable, Sendable {
     var expected: Int?
 }
 
+/** Which of someone's lists. */
+enum ListSide: String, CaseIterable, Identifiable, Codable, Sendable {
+    case followers
+    case following
+
+    var id: String { rawValue }
+    var title: String { self == .followers ? "Followers" : "Following" }
+}
+
+/** A stretch of someone's list, and where the next one starts: nil once the list is done. */
+struct ListChunk: Equatable, Sendable {
+    var users: [SocialUser]
+    var next: String?
+}
+
 /** One signed-in account on one platform. */
 protocol SocialClient: AnyObject, Sendable {
     var platform: Platform { get }
@@ -35,6 +50,16 @@ protocol SocialClient: AnyObject, Sendable {
     func following(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser]
     func unfollow(_ user: SocialUser) async throws
     func removeFollower(_ user: SocialUser) async throws
+
+    /** Anyone's profile: name, picture, counts, and the platform's id (for someone known only by name). */
+    func lookup(_ user: SocialUser) async throws -> Profile
+    /**
+     * Part of anyone's followers or following, from `cursor` (nil for the
+     * start) until about `limit` people or the end. `progress` gets the
+     * number loaded so far.
+     */
+    func list(_ side: ListSide, of userID: String, after cursor: String?, upTo limit: Int,
+              progress: @escaping @Sendable (Int) -> Void) async throws -> ListChunk
 }
 
 extension SocialClient {

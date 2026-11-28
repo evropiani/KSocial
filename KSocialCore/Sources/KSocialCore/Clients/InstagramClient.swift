@@ -201,27 +201,32 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
     }
 
     func followers(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
-        try await list("followers", phase: .followers, expected: expected, progress: progress)
+        try await list(.followers, of: userID, after: nil, upTo: .max) {
+            progress(SyncProgress(phase: .followers, loaded: $0, expected: expected))
+        }.users
     }
 
     func following(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
-        try await list("following", phase: .following, expected: expected, progress: progress)
+        try await list(.following, of: userID, after: nil, upTo: .max) {
+            progress(SyncProgress(phase: .following, loaded: $0, expected: expected))
+        }.users
     }
 
-    private func list(_ kind: String, phase: SyncProgress.Phase, expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
+    func list(_ side: ListSide, of id: String, after cursor: String?, upTo limit: Int,
+              progress: @escaping @Sendable (Int) -> Void) async throws -> ListChunk {
         var users: [SocialUser] = []
         var seen = Set<String>()
-        var maxID: String?
+        var maxID = cursor
         var waits = 0
-        progress(SyncProgress(phase: phase, loaded: 0, expected: expected))
+        progress(0)
         for _ in 0..<Self.maxPages {
             try Task.checkCancellation()
             var items: [(String, String)] = [("count", String(Self.pageSize))]
-            if kind == "followers" { items.append(("search_surface", "follow_list_page")) }
+            if side == .followers { items.append(("search_surface", "follow_list_page")) }
             if let maxID { items.append(("max_id", maxID)) }
             let json: JSON
             do {
-                json = try await call("friendships/\(userID)/\(kind)/?" + KSocialHTTP.query(items))
+                json = try await call("friendships/\(id)/\(side.rawValue)/?" + KSocialHTTP.query(items))
             } catch SocialError.rateLimited(let after) where waits < 3 {
                 // Big accounts take many pages; when Instagram asks for a break, take one and carry on.
                 waits += 1
@@ -230,12 +235,40 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
             }
             let page = Self.parseUsers(json)
             for u in page where seen.insert(u.id).inserted { users.append(u) }
-            progress(SyncProgress(phase: phase, loaded: users.count, expected: expected))
-            guard let next = json["next_max_id"].text, next != maxID, !page.isEmpty else { break }
+            progress(users.count)
+            guard let next = json["next_max_id"].text, next != maxID, !page.isEmpty else {
+                return ListChunk(users: users, next: nil)
+            }
             maxID = next
+            if users.count >= limit { return ListChunk(users: users, next: next) }
             try await sleep(randomDelay(pageDelay))
         }
-        return users
+        return ListChunk(users: users, next: maxID)
+    }
+
+    func lookup(_ user: SocialUser) async throws -> Profile {
+        if !user.username.isEmpty {
+            let found = try await call("users/web_profile_info/?username=\(KSocialHTTP.encode(user.username))")["data"]["user"]
+            guard let id = found["id"].text else { throw SocialError.notFound }
+            return Profile(
+                userID: id,
+                username: found["username"].text ?? user.username,
+                displayName: found["full_name"].string ?? "",
+                avatarURL: (found["profile_pic_url_hd"].text ?? found["profile_pic_url"].text).flatMap(URL.init(string:)),
+                followerCount: found["edge_followed_by"]["count"].int,
+                followingCount: found["edge_follow"]["count"].int
+            )
+        }
+        let found = try await call("users/\(user.id)/info/")["user"]
+        guard !found.isNull else { throw SocialError.notFound }
+        return Profile(
+            userID: user.id,
+            username: found["username"].text ?? "",
+            displayName: found["full_name"].string ?? "",
+            avatarURL: found["profile_pic_url"].text.flatMap(URL.init(string:)),
+            followerCount: found["follower_count"].int,
+            followingCount: found["following_count"].int
+        )
     }
 
     static func parseUsers(_ json: JSON) -> [SocialUser] {

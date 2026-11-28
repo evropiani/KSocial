@@ -25,6 +25,8 @@ struct UserListScreen: View {
     @State private var pending: PendingBatch?
     @State private var shared: SharedFile?
     @State private var problem: String?
+    /** Someone whose own followers and following are open. */
+    @State private var person: SocialUser?
 
     var body: some View {
         Group {
@@ -124,6 +126,14 @@ struct UserListScreen: View {
                 .presentationDetents([.medium, .large])
                 .ignoresSafeArea()
         }
+        .navigationDestination(item: $person) { someone in
+            PersonScreen(user: someone, accountID: account.id)
+        }
+        #if DEBUG
+        .onAppear {
+            if DemoMode.isOn, DemoMode.screen == "person", person == nil { person = users.first }
+        }
+        #endif
         .alert("Can't do that", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -146,8 +156,8 @@ struct UserListScreen: View {
         .onTapGesture {
             if selecting {
                 toggle(user)
-            } else if let url = account.platform.profileURL(for: user) {
-                openURL(url)
+            } else {
+                person = user
             }
         }
         .listRowBackground(c.background)
@@ -173,6 +183,7 @@ struct UserListScreen: View {
             .tint(c.accent)
         }
         .contextMenu {
+            Button { person = user } label: { Label("Their followers & following", systemImage: "person.2") }
             if let url = account.platform.profileURL(for: user) {
                 Button { openURL(url) } label: { Label("Open profile", systemImage: "safari") }
             }

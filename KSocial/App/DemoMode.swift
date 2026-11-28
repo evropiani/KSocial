@@ -32,7 +32,7 @@ enum DemoMode {
         let router = Router()
         switch screen {
         case "followers": router.tab = .followers
-        case "following": router.tab = .following
+        case "following", "person": router.tab = .following
         case "notback", "batch": router.tab = .nonFollowers
         case "settings": router.tab = .settings
         default: router.tab = .overview
@@ -158,6 +158,24 @@ final class DemoClient: SocialClient, @unchecked Sendable {
 
     func removeFollower(_ user: SocialUser) async throws {
         try await Task.sleep(nanoseconds: 400_000_000)
+    }
+
+    func lookup(_ user: SocialUser) async throws -> Profile {
+        Profile(userID: user.id, username: user.username, displayName: user.displayName, followerCount: 1284, followingCount: 312)
+    }
+
+    /** Everyone's lists are the made-up names, shuffled by whose they are. */
+    func list(_ side: ListSide, of userID: String, after cursor: String?, upTo limit: Int,
+              progress: @escaping @Sendable (Int) -> Void) async throws -> ListChunk {
+        let seed = (Int(userID) ?? 0) + (side == .followers ? 0 : 7)
+        let everyone = DemoMode.users(0..<46).enumerated()
+            .sorted { ($0.offset * 31 + seed) % 46 < ($1.offset * 31 + seed) % 46 }
+            .map(\.element)
+        let start = Int(cursor ?? "0") ?? 0
+        let end = min(start + 24, everyone.count)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        progress(end - start)
+        return ListChunk(users: Array(everyone[start..<end]), next: end < everyone.count ? String(end) : nil)
     }
 }
 #endif

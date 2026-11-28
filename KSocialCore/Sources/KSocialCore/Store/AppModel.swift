@@ -350,6 +350,29 @@ final class AppModel {
         var errorDescription: String? { "Enter the username of the account the files belong to." }
     }
 
+    // MARK: - Other people's lists
+
+    enum BrowseRefusal: Error, LocalizedError, Equatable {
+        case notSignedIn(Platform)
+        var errorDescription: String? {
+            switch self {
+            case .notSignedIn(let platform): return "Sign in to \(platform.name) to look through other people's followers and following."
+            }
+        }
+    }
+
+    /** Someone's followers and following, read with this account's sign-in. */
+    func browser(for person: SocialUser, accountID id: String, sleep: @escaping Sleeper = realSleeper) throws -> PersonBrowser {
+        guard let account = account(id), account.canAct, let cookies = secrets.cookies(for: id) else {
+            throw BrowseRefusal.notSignedIn(account(id)?.platform ?? .instagram)
+        }
+        let client = try makeClient(account.platform, cookies)
+        return PersonBrowser(person: person, platform: account.platform, client: client, sleep: sleep) { [weak self] cookies in
+            guard let self, self.account(id)?.session == .active else { return }
+            self.secrets.setCookies(cookies, for: id)
+        }
+    }
+
     // MARK: - Keep list
 
     /** People on the keep list are never picked by "Select all". */

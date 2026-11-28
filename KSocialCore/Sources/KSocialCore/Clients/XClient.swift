@@ -272,21 +272,30 @@ final class XClient: SocialClient, @unchecked Sendable {
 
     // MARK: - Reading
 
+    /** A profile by id, with its counts. */
+    private func userByRestID(_ id: String) async throws -> Profile? {
+        let json = try await graphQL("UserByRestId", variables: ["userId": .string(id), "withSafetyModeUserFields": true])
+        let result = json["data"]["user"]["result"]
+        guard let user = Self.parseUser(result) else { return nil }
+        let legacy = result["legacy"]
+        return Profile(
+            userID: id,
+            username: user.username,
+            displayName: user.displayName,
+            avatarURL: user.avatarURL,
+            followerCount: legacy["followers_count"].int ?? result["relationship_counts"]["followers"].int,
+            followingCount: legacy["friends_count"].int ?? result["relationship_counts"]["following"].int
+        )
+    }
+
+    func lookup(_ user: SocialUser) async throws -> Profile {
+        guard let found = try await userByRestID(user.id) else { throw SocialError.notFound }
+        return found
+    }
+
     func profile() async throws -> Profile {
         do {
-            let json = try await graphQL("UserByRestId", variables: ["userId": .string(userID), "withSafetyModeUserFields": true])
-            let result = json["data"]["user"]["result"]
-            if let user = Self.parseUser(result) {
-                let legacy = result["legacy"]
-                return Profile(
-                    userID: userID,
-                    username: user.username,
-                    displayName: user.displayName,
-                    avatarURL: user.avatarURL,
-                    followerCount: legacy["followers_count"].int ?? result["relationship_counts"]["followers"].int,
-                    followingCount: legacy["friends_count"].int ?? result["relationship_counts"]["following"].int
-                )
-            }
+            if let mine = try await userByRestID(userID) { return mine }
         } catch let error as SocialError where !error.stopsBatch {
             // Fall back to the account settings, which have the handle at least.
         }
@@ -296,23 +305,29 @@ final class XClient: SocialClient, @unchecked Sendable {
     }
 
     func followers(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
-        try await list("Followers", phase: .followers, expected: expected, progress: progress)
+        try await list(.followers, of: userID, after: nil, upTo: .max) {
+            progress(SyncProgress(phase: .followers, loaded: $0, expected: expected))
+        }.users
     }
 
     func following(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
-        try await list("Following", phase: .following, expected: expected, progress: progress)
+        try await list(.following, of: userID, after: nil, upTo: .max) {
+            progress(SyncProgress(phase: .following, loaded: $0, expected: expected))
+        }.users
     }
 
-    private func list(_ operation: String, phase: SyncProgress.Phase, expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
+    func list(_ side: ListSide, of id: String, after start: String?, upTo limit: Int,
+              progress: @escaping @Sendable (Int) -> Void) async throws -> ListChunk {
+        let operation = side == .followers ? "Followers" : "Following"
         var users: [SocialUser] = []
         var seen = Set<String>()
-        var cursor: String?
+        var cursor = start
         var waits = 0
-        progress(SyncProgress(phase: phase, loaded: 0, expected: expected))
+        progress(0)
         for _ in 0..<Self.maxPages {
             try Task.checkCancellation()
             var variables: [String: JSON] = [
-                "userId": .string(userID),
+                "userId": .string(id),
                 "count": 50,
                 "includePromotedContent": false,
             ]
@@ -332,12 +347,15 @@ final class XClient: SocialClient, @unchecked Sendable {
                 users.append(u)
                 added += 1
             }
-            progress(SyncProgress(phase: phase, loaded: users.count, expected: expected))
-            guard added > 0, let next = page.cursor, next != cursor, !next.hasPrefix("0|"), next != "-1", next != "0" else { break }
+            progress(users.count)
+            guard added > 0, let next = page.cursor, next != cursor, !next.hasPrefix("0|"), next != "-1", next != "0" else {
+                return ListChunk(users: users, next: nil)
+            }
             cursor = next
+            if users.count >= limit { return ListChunk(users: users, next: next) }
             try await sleep(randomDelay(pageDelay))
         }
-        return users
+        return ListChunk(users: users, next: cursor)
     }
 
     /** The users on one page of a Followers/Following timeline, and the cursor to the next page. */
