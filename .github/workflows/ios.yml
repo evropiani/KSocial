@@ -193,3 +193,23 @@ jobs:
           else
             gh release create "$TAG" out/KSocial.ipa --title "KSocial for iOS ${VERSION}" --notes-file "$NOTES_FILE" --target "$GITHUB_SHA"
           fi
+
+      # Puts this release into the AltStore / SideStore source (evropiani.json
+      # in the source gist), with the newest release of every other evropiani
+      # iOS app, using Kultr_iOS's .github/scripts/build-source.py. Needs the
+      # GIST_TOKEN secret (a token with only the "gist" scope).
+      - name: Update the AltStore source
+        if: env.PUBLISH == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: ${{ vars.SOURCE_GIST_ID || '6e3a3c18525a228d03924674430c4d48' }}
+          SOURCE_FILE: evropiani.json
+        run: |
+          if [ -z "$GIST_TOKEN" ]; then
+            echo "::warning::No GIST_TOKEN secret, so the AltStore source was not updated."
+            exit 0
+          fi
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/build-source.py" \
+            https://raw.githubusercontent.com/evropiani/Kultr_iOS/main/.github/scripts/build-source.py
+          python3 "$RUNNER_TEMP/build-source.py"
