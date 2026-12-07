@@ -8,3 +8,12 @@ xcuserdata/
 *.ipa
 *.dSYM.zip
 node_modules/
+
+# Signing keys and credentials: never commit
+*.p12
+*.jks
+*.keystore
+*.p8
+*.pem
+*.mobileprovision
+.env

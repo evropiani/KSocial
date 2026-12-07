@@ -1,0 +1,40 @@
+{
+  "subtitle": "See who follows you back on Instagram and X.",
+  "localizedDescription": "KSocial is a follower tracker for Instagram and X, in Kultr's look.\n\n• Followers and following for each account, several accounts at once.\n• Who doesn't follow you back, your fans and your mutuals.\n• New and lost followers since your last sync.\n• Unfollow or remove followers in batches, one at a time at a safe pace, with a keep list for people to skip.\n• Look through other people's followers and following, and export the usernames.\n• Export any list as CSV, JSON or a text file of @usernames.\n• Or don't sign in at all: import the data download Instagram or X gives you.\n\nFree and open source: github.com/evropiani/KSocial",
+  "iconURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/logo.png",
+  "tintColor": "#C2410C",
+  "screenshots": [
+    {
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/1-overview.jpg",
+      "width": 1206,
+      "height": 2622
+    },
+    {
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/2-followers.jpg",
+      "width": 1206,
+      "height": 2622
+    },
+    {
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/3-notback.jpg",
+      "width": 1206,
+      "height": 2622
+    },
+    {
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/4-person.jpg",
+      "width": 1206,
+      "height": 2622
+    },
+    {
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/5-dark-overview.jpg",
+      "width": 1206,
+      "height": 2622
+    }
+  ],
+  "screenshotURLs": [
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/1-overview.jpg",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/2-followers.jpg",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/3-notback.jpg",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/4-person.jpg",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/5-dark-overview.jpg"
+  ]
+}
