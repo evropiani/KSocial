@@ -1,0 +1,19 @@
+status 404
+url https://www.instagram.com/api/v1/users/web_profile_info/?username=instagram
+content-type text/html; charset=utf-8
+bytes 20445
+body <!DOCTYPE html>
+<html lang="None" class="no-js not-logged-in ">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+
+        <title>
+                  Page Not Found &bull; Instagram
+     
+cookies ig_did
+page state loginRequired
+page path /accounts/login/
+page detail 
+page requests 0
+seconds 4.6
