@@ -117,7 +117,7 @@ along.
 
 ## Install
 
-Every push to the default branch builds an unsigned **KSocial.ipa** and
+Every push to `main` builds an unsigned **KSocial.ipa** and
 publishes it as a GitHub release (`v` + the version). Install it with
 Sideloadly, AltStore or SideStore; the steps are the same as for Kultr
 ([guide](https://github.com/evropiani/Kultr_iOS/blob/main/docs/INSTALL.md)).
@@ -150,6 +150,6 @@ CI (`.github/workflows/ios.yml`) runs the core tests, builds for the
 simulator, takes screenshots of a demo account in light, dark and Midnight
 (pushed to the `ci-screenshots` branch), sends one real request to Instagram
 through the hidden web view as a self-test (its result is in the log and in
-`webtest.txt` on that branch), builds the IPA, and on the default branch (or a
+`webtest.txt` on that branch), builds the IPA, and on `main` (or a
 manual run) publishes the release.
 

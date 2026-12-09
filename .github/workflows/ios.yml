@@ -23,8 +23,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     env:
-      # Releases come from the default branch, or from any branch when run by hand.
-      PUBLISH: ${{ (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_dispatch' && inputs.release) }}
+      # Releases come from main, or from any branch when run by hand.
+      PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.release) }}
     steps:
       - uses: actions/checkout@v4
 
