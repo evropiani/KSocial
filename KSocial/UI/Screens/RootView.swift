@@ -20,6 +20,10 @@ struct RootView: View {
                 MainTabs()
             }
         }
+        .announcements(app: "KSocial", style: AnnouncementStyle(
+            card: colors.elevated, ink: colors.ink, ink2: colors.ink2,
+            accent: colors.accent, onAccent: colors.onAccent, radius: KRadius.card
+        ))
         .environment(\.ks, colors)
         .tint(colors.accent)
         .background(colors.background.ignoresSafeArea())
