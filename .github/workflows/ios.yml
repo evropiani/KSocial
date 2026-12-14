@@ -203,6 +203,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          WEBSITE_TOKEN: ${{ secrets.WEBSITE_TOKEN }}
           GIST_ID: ${{ vars.SOURCE_GIST_ID || '6e3a3c18525a228d03924674430c4d48' }}
           SOURCE_FILE: evropiani.json
         run: |
