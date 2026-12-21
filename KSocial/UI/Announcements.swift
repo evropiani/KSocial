@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /**
- * One announcement from kultr.cc/announcements.json: news for the people
+ * One announcement from evropiani.com/announcements.json: news for the people
  * using the K apps (a new app, an update worth getting) that reaches apps
  * already installed, without an update. The format is described in
  * ANNOUNCEMENTS.md in the Kultr_Website repository; the same code is in
@@ -113,7 +113,15 @@ struct Announcement: Equatable, Identifiable {
  */
 @MainActor
 final class Announcements: ObservableObject {
-    static let address = URL(string: "https://kultr.cc/announcements.json")!
+    /**
+     * Where the file is read, in order: evropiani.com, and kultr.cc when that
+     * can't answer. Both hold the same file with the same ids, so nothing
+     * shows twice.
+     */
+    static let addresses = [
+        URL(string: "https://evropiani.com/announcements.json")!,
+        URL(string: "https://kultr.cc/announcements.json")!,
+    ]
     private static let closedKey = "announcements.closed"
 
     /** The one on screen. */
@@ -150,11 +158,7 @@ final class Announcements: ObservableObject {
         if let checkedAt, Date().timeIntervalSince(checkedAt) < 600 { return }
         checking = true
         defer { checking = false }
-        let request = URLRequest(url: Self.address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        guard let result = try? await URLSession.shared.data(for: request),
-              (result.1 as? HTTPURLResponse)?.statusCode == 200,
-              let all = Announcement.parse(result.0)
-        else { return }
+        guard let all = await Self.load() else { return }
         checkedAt = Date()
         let closed = Set(self.closed)
         let version = self.version
@@ -162,6 +166,24 @@ final class Announcements: ObservableObject {
         // The one on screen stays (with any new wording) while it is still in the file.
         let next = waiting.first { $0.id == current?.id } ?? waiting.first
         if next != current { current = next }
+    }
+
+    /**
+     * The announcements from the first address that answers with a usable
+     * file. One that can't be reached, answers with an error or sends
+     * something that isn't JSON is passed over for the next; nil when none
+     * works.
+     */
+    private static func load() async -> [Announcement]? {
+        for address in addresses {
+            let request = URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            guard let result = try? await URLSession.shared.data(for: request),
+                  (result.1 as? HTTPURLResponse)?.statusCode == 200,
+                  let all = Announcement.parse(result.0)
+            else { continue }
+            return all
+        }
+        return nil
     }
 
     func close() {

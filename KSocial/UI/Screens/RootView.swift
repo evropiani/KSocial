@@ -33,6 +33,14 @@ struct RootView: View {
                 .environment(\.ks, colors)
                 .tint(colors.accent)
         }
+        .onAppear {
+            if WhatsNew.isDue() { router.whatsNew = true }
+        }
+        .sheet(isPresented: $router.whatsNew, onDismiss: { WhatsNew.markSeen() }) {
+            WhatsNewScreen { router.whatsNew = false }
+                .environment(\.ks, colors)
+                .tint(colors.accent)
+        }
         .sheet(isPresented: $router.importing) {
             ImportSheet()
                 .environment(\.ks, colors)

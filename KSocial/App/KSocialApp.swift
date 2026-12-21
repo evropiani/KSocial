@@ -8,6 +8,7 @@ struct KSocialApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        WhatsNew.noteLaunch()
         // Requests and the sign-in page present themselves as Safari on this iPhone.
         KSocialHTTP.userAgent = KSocialHTTP.safariUserAgent(iOSVersion: UIDevice.current.systemVersion)
         #if DEBUG
@@ -58,6 +59,8 @@ final class Router {
     /** A sign-in to show. */
     var login: Platform?
     var importing = false
+    /** What's new: open on the first start after an update, or from Settings → About. */
+    var whatsNew = false
 }
 
 /**

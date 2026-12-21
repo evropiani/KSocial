@@ -200,6 +200,7 @@ struct SettingsScreen: View {
         Section {
             NavigationLink("How KSocial works") { AboutScreen() }
             NavigationLink("Request log") { RequestLogScreen() }
+            Button("What's new") { router.whatsNew = true }
             LabeledContent("Version", value: Bundle.main.versionString)
             Button("Delete all data", role: .destructive) { confirmWipe = true }
                 .foregroundStyle(c.danger)

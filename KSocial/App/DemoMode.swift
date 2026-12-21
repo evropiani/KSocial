@@ -35,6 +35,7 @@ enum DemoMode {
         case "following", "person": router.tab = .following
         case "notback", "batch": router.tab = .nonFollowers
         case "settings": router.tab = .settings
+        case "whatsnew": router.whatsNew = true
         default: router.tab = .overview
         }
         return router
