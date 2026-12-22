@@ -5,36 +5,36 @@
   "tintColor": "#C2410C",
   "screenshots": [
     {
-      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/1-overview.jpg",
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/1-overview.jpg?v=2026-12-22",
       "width": 1206,
       "height": 2622
     },
     {
-      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/2-followers.jpg",
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/2-followers.jpg?v=2026-12-22",
       "width": 1206,
       "height": 2622
     },
     {
-      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/3-notback.jpg",
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/3-notback.jpg?v=2026-12-22",
       "width": 1206,
       "height": 2622
     },
     {
-      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/4-person.jpg",
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/4-person.jpg?v=2026-12-22",
       "width": 1206,
       "height": 2622
     },
     {
-      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/5-dark-overview.jpg",
+      "imageURL": "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/5-dark-overview.jpg?v=2026-12-22",
       "width": 1206,
       "height": 2622
     }
   ],
   "screenshotURLs": [
-    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/1-overview.jpg",
-    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/2-followers.jpg",
-    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/3-notback.jpg",
-    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/4-person.jpg",
-    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/5-dark-overview.jpg"
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/1-overview.jpg?v=2026-12-22",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/2-followers.jpg?v=2026-12-22",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/3-notback.jpg?v=2026-12-22",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/4-person.jpg?v=2026-12-22",
+    "https://raw.githubusercontent.com/evropiani/KSocial/HEAD/docs/screenshots/5-dark-overview.jpg?v=2026-12-22"
   ]
 }
