@@ -47,6 +47,10 @@ enum DemoMode {
             Task { await webTest() }
             return
         }
+        if screen == "incomplete", let account = model.selectedAccount {
+            model.sync(account.id)
+            return
+        }
         guard screen == "batch", let account = model.selectedAccount,
               let users = model.relationships[account.id]?.notFollowingBack else { return }
         try? model.startBatch(.unfollow, users: Array(users.prefix(12)), accountID: account.id)
@@ -146,7 +150,9 @@ final class DemoClient: SocialClient, @unchecked Sendable {
     }
 
     func followers(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
-        DemoMode.users(2..<40)
+        // For the notice about lists that came back short.
+        if ProcessInfo.processInfo.environment["KSOCIAL_SCREEN"] == "incomplete" { return DemoMode.users(2..<14) }
+        return DemoMode.users(2..<40)
     }
 
     func following(expected: Int?, progress: @escaping @Sendable (SyncProgress) -> Void) async throws -> [SocialUser] {
