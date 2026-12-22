@@ -48,7 +48,8 @@ enum JSON: Equatable, Sendable {
     var int: Int? {
         switch self {
         case .int(let i): return Int(i)
-        case .double(let d): return Int(d)
+        // A number too big for an Int (or not one at all) is no number here; Int(d) would crash on it.
+        case .double(let d): return Int(exactly: d.rounded(.towardZero))
         case .string(let s): return Int(s)
         default: return nil
         }

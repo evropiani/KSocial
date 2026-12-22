@@ -55,9 +55,37 @@ final class FileStore: @unchecked Sendable {
         }
     }
 
+    private var accountsDir: URL { root.appendingPathComponent("accounts", isDirectory: true) }
+
+    /** Letters, digits, "-", "_" and "." stay; anything else is percent-encoded, so no two accounts share a folder. */
     private func accountDir(_ id: String) -> URL {
-        let safe = id.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return root.appendingPathComponent("accounts", isDirectory: true).appendingPathComponent(String(safe), isDirectory: true)
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-_.")
+        let name = id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+        return accountsDir.appendingPathComponent(name, isDirectory: true)
+    }
+
+    /**
+     * Up to 1.3.0 every unusual character became "_", so "a.b" and "a_b" got
+     * the same folder. Each account takes its own copy to its new folder.
+     */
+    func moveOldAccountFolders(_ ids: [String]) {
+        var old: Set<URL> = []
+        for id in ids {
+            let name = String(id.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
+            let from = accountsDir.appendingPathComponent(name, isDirectory: true)
+            let to = accountDir(id)
+            guard from.lastPathComponent != to.lastPathComponent, !fm.fileExists(atPath: to.path), fm.fileExists(atPath: from.path) else { continue }
+            do {
+                try fm.copyItem(at: from, to: to)
+                old.insert(from)
+            } catch {
+                try? fm.removeItem(at: to)
+            }
+        }
+        // A folder that is some account's own under the new names stays.
+        let current = Set(ids.map { accountDir($0).lastPathComponent })
+        for url in old where !current.contains(url.lastPathComponent) { try? fm.removeItem(at: url) }
     }
 
     // MARK: - Accounts
@@ -112,6 +140,13 @@ final class FileStore: @unchecked Sendable {
         } else {
             appendSnapshot(snapshot, for: id)
         }
+    }
+
+    /** Rewrites the snapshot before the newest one, which new and lost followers are worked out against. */
+    func replacePreviousSnapshot(_ snapshot: Snapshot, for id: String) {
+        let files = snapshotFiles(id)
+        guard files.count > 1 else { return }
+        write(snapshot, to: files[files.count - 2])
     }
 
     // MARK: - Events

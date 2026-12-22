@@ -140,7 +140,7 @@ struct Relationships: Sendable {
     }
 
     static func key(_ u: SocialUser, byName: Bool) -> String {
-        byName && !u.username.isEmpty ? "u:" + u.usernameKey : u.id
+        byName ? u.nameID ?? u.id : u.id
     }
 
     /** Followers gained and lost between two snapshots. */
@@ -151,6 +151,32 @@ struct Relationships: Sendable {
         let gained = new.followers.filter { !oldKeys.contains(key($0, byName: byName)) }
         let lost = old.followers.filter { !newKeys.contains(key($0, byName: byName)) }
         return (gained, lost)
+    }
+}
+
+/**
+ * Whether a list that was read is the whole list, going by how many people
+ * the profile says are on it. Instagram and X now and then answer with an
+ * empty or cut-off list as if that were all; taken at face value, everyone
+ * missing would look like they had left.
+ */
+enum ListCheck {
+    /**
+     * How many people may be missing without anything being wrong. The lists
+     * leave out deactivated and hidden accounts that the profile still counts,
+     * so there's always a little room: a tenth at first, and once an account's
+     * usual gap is known, that gap and a few more.
+     */
+    static func allowance(expected: Int, usualGap: Int?) -> Int {
+        guard let usualGap else { return max(3, expected / 10) }
+        return max(0, usualGap) + max(3, expected / 50)
+    }
+
+    static func isShort(loaded: Int, expected: Int, usualGap: Int?) -> Bool {
+        guard expected > loaded else { return false }
+        // Nobody at all is only believable when that's what it was before.
+        if loaded == 0 { return expected > max(0, usualGap ?? 0) }
+        return expected - loaded > allowance(expected: expected, usualGap: usualGap)
     }
 }
 

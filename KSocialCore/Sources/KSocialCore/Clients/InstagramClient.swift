@@ -39,6 +39,10 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
     static let pageSize = 25
     /** Followers and following come in pages; past this many pages something is wrong. */
     static let maxPages = 4000
+    /** Pages without anyone new, but with a way to the next one, before a list counts as over. */
+    static let emptyPagesAllowed = 3
+    /** A break longer than this isn't sat out in the middle of a list; the sync says so and stops. */
+    static let longestBreak: TimeInterval = 1800
 
     init(
         cookies: [String: String],
@@ -161,7 +165,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
     }
 
     private static func retryAfter(_ response: HTTPURLResponse) -> TimeInterval? {
-        response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+        KSocialHTTP.wait(response.value(forHTTPHeaderField: "Retry-After"))
     }
 
     // MARK: - Reading
@@ -218,6 +222,7 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
         var seen = Set<String>()
         var maxID = cursor
         var waits = 0
+        var emptyPages = 0
         progress(0)
         for _ in 0..<Self.maxPages {
             try Task.checkCancellation()
@@ -227,18 +232,26 @@ final class InstagramClient: SocialClient, @unchecked Sendable {
             let json: JSON
             do {
                 json = try await call("friendships/\(id)/\(side.rawValue)/?" + KSocialHTTP.query(items))
-            } catch SocialError.rateLimited(let after) where waits < 3 {
+            } catch SocialError.rateLimited(let after) where waits < 3 && (after ?? 0) <= Self.longestBreak {
                 // Big accounts take many pages; when Instagram asks for a break, take one and carry on.
                 waits += 1
                 try await sleep(max(after ?? 0, Double(90 * waits)))
                 continue
             }
-            let page = Self.parseUsers(json)
-            for u in page where seen.insert(u.id).inserted { users.append(u) }
+            // An answer without a list isn't the end of the list: it's no answer.
+            guard case .array = json["users"] else {
+                throw SocialError.decoding("Instagram sent no list of people.")
+            }
+            let before = users.count
+            for u in Self.parseUsers(json) where seen.insert(u.id).inserted { users.append(u) }
             progress(users.count)
-            guard let next = json["next_max_id"].text, next != maxID, !page.isEmpty else {
+            // Only a page that names no next one ends the list. Now and then one
+            // in the middle comes back empty, and the next goes on from there.
+            guard let next = json["next_max_id"].text, next != maxID else {
                 return ListChunk(users: users, next: nil)
             }
+            emptyPages = users.count > before ? 0 : emptyPages + 1
+            if emptyPages > Self.emptyPagesAllowed { return ListChunk(users: users, next: nil) }
             maxID = next
             if users.count >= limit { return ListChunk(users: users, next: next) }
             try await sleep(randomDelay(pageDelay))

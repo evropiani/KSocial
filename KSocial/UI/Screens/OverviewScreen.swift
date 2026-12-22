@@ -5,6 +5,7 @@ struct OverviewScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.ks) private var c
+    @State private var confirmHeld = false
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -141,9 +142,28 @@ struct OverviewScreen: View {
         case .active:
             EmptyView()
         }
+        if let held = model.held[account.id] {
+            Banner(systemImage: "exclamationmark.circle.fill", title: "The new lists look incomplete",
+                   message: heldText(held, account)) {
+                Button("Use these lists anyway") { confirmHeld = true }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .confirmationDialog("Use the incomplete lists?", isPresented: $confirmHeld, titleVisibility: .visible) {
+                        Button("Use them") { model.useHeldSync(account.id) }
+                    } message: {
+                        Text("People missing from them show as not following you, and as lost followers. Do this only if you think nobody is really missing.")
+                    }
+            }
+        }
         if case .failed(let message) = model.syncs[account.id] ?? .idle {
             Banner(systemImage: "exclamationmark.circle.fill", title: "The last sync didn't finish", message: message)
         }
+    }
+
+    private func heldText(_ held: HeldSync, _ account: Account) -> String {
+        let kept = model.snapshots[account.id] == nil
+            ? "KSocial hasn't taken them over, because whoever is missing would look like they don't follow you."
+            : "KSocial kept your last lists, because whoever is missing would look like they left."
+        return "\(account.platform.name) sent \(held.summary). \(kept) Sync again in a while. If the numbers stay the same, the missing accounts are probably deactivated or hidden."
     }
 
     // MARK: - Numbers

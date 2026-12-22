@@ -15,6 +15,28 @@ struct WhatsNewItem: Identifiable {
 @MainActor
 enum WhatsNew {
     static let notes: [String: [WhatsNewItem]] = [
+        "1.3.1": [
+            WhatsNewItem(
+                icon: "checklist",
+                title: "Incomplete lists are caught",
+                text: "Now and then Instagram or X sends only part of a list. KSocial now compares it with your profile's numbers, keeps the last good one and tells you, so nobody looks lost who isn't."
+            ),
+            WhatsNewItem(
+                icon: "pin.fill",
+                title: "Kept people stay kept",
+                text: "The keep list now also holds after importing a data download, and after signing in to an account you imported before."
+            ),
+            WhatsNewItem(
+                icon: "checkmark.seal.fill",
+                title: "Unfollows on X are checked",
+                text: "Someone only counts as unfollowed or removed when X confirms it. People you remove yourself no longer show under Lost followers."
+            ),
+            WhatsNewItem(
+                icon: "globe",
+                title: "You see which site you're on",
+                text: "The sign-in page shows its real address and warns you when a link leads away from Instagram or X."
+            ),
+        ],
         "1.3.0": [
             WhatsNewItem(
                 icon: "sparkles",

@@ -17,7 +17,9 @@ whatever you can tap.
 - **Not following back**, plus **fans** (they follow you, you don't follow
   back) and **mutuals**.
 - **New and lost followers**: every sync is compared with the one before, and
-  the changes are kept under Recent changes.
+  the changes are kept under Recent changes. If Instagram or X sends a list
+  that is clearly shorter than your profile says, KSocial keeps the last one
+  and tells you, so nobody looks lost who isn't.
 - **Batch unfollow** and **batch remove followers**. Select people (or Select
   all), confirm, and KSocial works through them one at a time. Swipe a row for
   a single one.
@@ -76,7 +78,10 @@ has no "remove follower" at all). So KSocial does what their websites do:
      log. A Remove is only tapped in a row that holds that one person.
    - **X** accepts direct requests, which are sent the usual way.
 3. Lists, snapshots and changes are stored as files in the app's own storage.
-   There is no KSocial server and nothing is sent anywhere else.
+   There is no KSocial server; your lists and sign-ins go nowhere but to
+   Instagram and X. When it opens, KSocial also loads its announcements from
+   evropiani.com (or kultr.cc if that can't be reached). Nothing about you is
+   sent; like any website, they see your IP address.
 
 For X, the ids of its web requests change with every release of the site;
 KSocial reads the current ones from x.com's script each time, as the site does.
@@ -143,7 +148,7 @@ Open `KSocial.xcodeproj` in Xcode 16 or later and run the **KSocial** scheme.
   tested against mock pages with jsdom:
 
   ```sh
-  cd KSocialCore/Tests/PageScripts && npm install && npm test
+  cd KSocialCore/Tests/PageScripts && npm ci && npm test
   ```
 
 CI (`.github/workflows/ios.yml`) runs the core tests, builds for the

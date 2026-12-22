@@ -37,7 +37,7 @@ struct WelcomeScreen: View {
                         .buttonStyle(SecondaryButtonStyle())
                 }
 
-                Text("Your sign-in and your lists stay on this iPhone. KSocial talks only to Instagram and X, never to a server of its own.")
+                Text("Your sign-in and your lists stay on this iPhone. There's no KSocial server: the app talks to Instagram and X, and loads its announcements from evropiani.com.")
                     .font(.footnote)
                     .foregroundStyle(c.ink3)
                     .multilineTextAlignment(.center)

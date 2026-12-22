@@ -28,6 +28,8 @@ final class XClient: SocialClient, @unchecked Sendable {
     /** The public token of x.com's web app; it's in the site's script for every visitor. */
     static let bearer = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
     static let maxPages = 4000
+    /** Pages without anyone new, but with a way to the next one, before a list counts as over. */
+    static let emptyPagesAllowed = 3
 
     struct Operation: Equatable, Sendable {
         var queryID: String
@@ -239,8 +241,8 @@ final class XClient: SocialClient, @unchecked Sendable {
         }
         if status == 429 || code == 88 {
             var after: TimeInterval?
-            if let reset = response.value(forHTTPHeaderField: "x-rate-limit-reset").flatMap(TimeInterval.init) {
-                after = max(0, reset - Date().timeIntervalSince1970)
+            if let reset = response.value(forHTTPHeaderField: "x-rate-limit-reset").flatMap(TimeInterval.init), reset.isFinite {
+                after = min(max(0, reset - Date().timeIntervalSince1970), KSocialHTTP.longestWait)
             }
             throw SocialError.rateLimited(retryAfter: after)
         }
@@ -323,6 +325,7 @@ final class XClient: SocialClient, @unchecked Sendable {
         var seen = Set<String>()
         var cursor = start
         var waits = 0
+        var emptyPages = 0
         progress(0)
         for _ in 0..<Self.maxPages {
             try Task.checkCancellation()
@@ -341,16 +344,22 @@ final class XClient: SocialClient, @unchecked Sendable {
                 try await sleep(min(max(after ?? 0, 60), 16 * 60))
                 continue
             }
-            let page = Self.parseTimeline(json)
-            var added = 0
-            for u in page.users where seen.insert(u.id).inserted {
-                users.append(u)
-                added += 1
+            // An answer without a list isn't the end of the list: it's no answer.
+            guard Self.hasTimeline(json) else {
+                let said = json["errors"][0]["message"].text.map { " It said: \($0)" } ?? ""
+                throw SocialError.decoding("X sent no list of people.\(said)")
             }
+            let page = Self.parseTimeline(json)
+            let before = users.count
+            for u in page.users where seen.insert(u.id).inserted { users.append(u) }
             progress(users.count)
-            guard added > 0, let next = page.cursor, next != cursor, !next.hasPrefix("0|"), next != "-1", next != "0" else {
+            // "0|…" is X's cursor at the end. A page in the middle can come back
+            // empty, and the next goes on from there.
+            guard let next = page.cursor, next != cursor, !next.hasPrefix("0|"), next != "-1", next != "0" else {
                 return ListChunk(users: users, next: nil)
             }
+            emptyPages = users.count > before ? 0 : emptyPages + 1
+            if emptyPages > Self.emptyPagesAllowed { return ListChunk(users: users, next: nil) }
             cursor = next
             if users.count >= limit { return ListChunk(users: users, next: next) }
             try await sleep(randomDelay(pageDelay))
@@ -358,12 +367,21 @@ final class XClient: SocialClient, @unchecked Sendable {
         return ListChunk(users: users, next: cursor)
     }
 
-    /** The users on one page of a Followers/Following timeline, and the cursor to the next page. */
-    static func parseTimeline(_ json: JSON) -> (users: [SocialUser], cursor: String?) {
+    /** What a Followers/Following answer tells the site to put on the page. */
+    private static func instructions(_ json: JSON) -> [JSON] {
         let result = json["data"]["user"]["result"]
         var instructions = result["timeline"]["timeline"]["instructions"].array
         if instructions.isEmpty { instructions = result["timeline_v2"]["timeline"]["instructions"].array }
         if instructions.isEmpty { instructions = result["timeline"]["instructions"].array }
+        return instructions
+    }
+
+    /** Whether an answer holds a list at all; an empty one still says so, with its cursors. */
+    static func hasTimeline(_ json: JSON) -> Bool { !instructions(json).isEmpty }
+
+    /** The users on one page of a Followers/Following timeline, and the cursor to the next page. */
+    static func parseTimeline(_ json: JSON) -> (users: [SocialUser], cursor: String?) {
+        let instructions = Self.instructions(json)
         var users: [SocialUser] = []
         var cursor: String?
         for instruction in instructions {
@@ -421,10 +439,24 @@ final class XClient: SocialClient, @unchecked Sendable {
             ("skip_status", "1"),
             ("user_id", user.id),
         ]).utf8)
-        _ = try await send(request)
+        let answer = try await send(request)
+        try Self.confirm(answer, that: !answer["id_str"].isNull || !answer["id"].isNull, "unfollow \(user.handle)")
     }
 
     func removeFollower(_ user: SocialUser) async throws {
-        _ = try await graphQL("RemoveFollower", variables: ["target_user_id": .string(user.id)], post: true)
+        let answer = try await graphQL("RemoveFollower", variables: ["target_user_id": .string(user.id)], post: true)
+        // {"data":{"remove_follower":{…}}} when it's done.
+        let done = (answer["data"].object ?? [:]).values.contains { !$0.isNull }
+        try Self.confirm(answer, that: done, "remove \(user.handle)")
+    }
+
+    /** X can answer 200 and still not have done it: an error beside the data, or data with nothing in it. */
+    static func confirm(_ answer: JSON, that done: Bool, _ what: String) throws {
+        if let message = answer["errors"][0]["message"].text {
+            throw SocialError.actionFailed("X didn't \(what). It said: \(message)")
+        }
+        guard answer["errors"].array.isEmpty, done else {
+            throw SocialError.actionFailed("X didn't say whether it could \(what), so it counts as not done.")
+        }
     }
 }

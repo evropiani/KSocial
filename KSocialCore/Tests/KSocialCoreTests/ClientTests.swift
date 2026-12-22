@@ -251,6 +251,68 @@ final class InstagramClientTests: XCTestCase {
         XCTAssertEqual(users.count, 1)
         XCTAssertEqual(slept.value, 1)
     }
+
+    func testAVeryLongBreakIsNotSatOut() async throws {
+        let transport = MockTransport { _ in
+            .json(#"{"message":"Please wait a few minutes before you try again.","status":"fail"}"#, status: 429, headers: ["Retry-After": "7200"])
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        do {
+            _ = try await client.following(expected: nil) { _ in }
+            XCTFail("expected a rate limit")
+        } catch SocialError.rateLimited(let after) {
+            XCTAssertEqual(after, 7200)
+        }
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testAnAnswerWithoutAListIsNotTheEndOfTheList() async throws {
+        let transport = MockTransport { r in
+            if r.url!.absoluteString.contains("max_id") { return .json(#"{"status":"ok"}"#) }
+            return .json(#"{"users":[{"pk":1,"username":"anna"}],"next_max_id":"25","status":"ok"}"#)
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        do {
+            _ = try await client.followers(expected: 50) { _ in }
+            XCTFail("expected a failure")
+        } catch SocialError.decoding {}
+    }
+
+    func testAnEmptyPageInTheMiddleDoesNotEndTheList() async throws {
+        let transport = MockTransport { r in
+            let url = r.url!.absoluteString
+            if url.contains("max_id=50") { return .json(#"{"users":[{"pk":2,"username":"ben"}],"status":"ok"}"#) }
+            if url.contains("max_id=25") { return .json(#"{"users":[],"next_max_id":"50","status":"ok"}"#) }
+            return .json(#"{"users":[{"pk":1,"username":"anna"}],"next_max_id":"25","status":"ok"}"#)
+        }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        let users = try await client.followers(expected: 2) { _ in }
+        XCTAssertEqual(users.map(\.username), ["anna", "ben"])
+    }
+
+    func testEmptyPagesDoNotGoOnForever() async throws {
+        let calls = Counter()
+        let transport = MockTransport { _ in .json(#"{"users":[],"next_max_id":"\#(calls.next())","status":"ok"}"#) }
+        let client = try InstagramClient(cookies: cookies, transport: transport, sleep: noSleep)
+        let users = try await client.followers(expected: 2) { _ in }
+        XCTAssertTrue(users.isEmpty)
+        XCTAssertEqual(calls.value, InstagramClient.emptyPagesAllowed + 1)
+    }
+
+    func testNonsensicalNumbersAreHarmless() throws {
+        let json = try JSON(data: Data(#"{"big":1e300,"whole":12.0,"part":-3.7,"count":7}"#.utf8))
+        XCTAssertNil(json["big"].int)
+        XCTAssertEqual(json["whole"].int, 12)
+        XCTAssertEqual(json["part"].int, -3)
+        XCTAssertEqual(json["count"].int, 7)
+        XCTAssertNil(JSON.double(.nan).int)
+        XCTAssertEqual(KSocialHTTP.wait("120"), 120)
+        XCTAssertEqual(KSocialHTTP.wait("1e300"), KSocialHTTP.longestWait)
+        for text in ["inf", "nan", "-5", "soon", ""] { XCTAssertNil(KSocialHTTP.wait(text), text) }
+        XCTAssertNil(KSocialHTTP.wait(nil))
+        XCTAssertNotNil(SocialError.rateLimited(retryAfter: .infinity).errorDescription)
+        XCTAssertNotNil(SocialError.rateLimited(retryAfter: 1e300).errorDescription)
+    }
 }
 
 final class Counter: @unchecked Sendable {
@@ -376,6 +438,54 @@ final class XClientTests: XCTestCase {
         let body = try JSON(data: remove.httpBody!)
         XCTAssertEqual(body["variables"]["target_user_id"].string, "43")
         XCTAssertEqual(body["queryId"].string, "REMOVEID")
+    }
+
+    /** A client whose every request but the site's own pages gets this answer. */
+    private func answering(_ body: String) throws -> XClient {
+        let transport = MockTransport { r in
+            let url = r.url!.absoluteString
+            if url == "https://x.com/home" { return .text(Self.html) }
+            if url.hasSuffix("main.f00d42a.js") { return .text(Self.script) }
+            return .json(body)
+        }
+        return try XClient(cookies: cookies, transport: transport, sleep: noSleep)
+    }
+
+    func testAnActionXDidNotDoIsNotASuccess() async throws {
+        let answers = [
+            #"{"data":{},"errors":[{"message":"Something new went wrong","code":9999}]}"#,
+            #"{"data":{"remove_follower":null},"errors":[{"message":"Something new went wrong"}]}"#,
+            #"{"id_str":"42","data":{"remove_follower":{}},"errors":[{"message":"Something new went wrong"}]}"#,
+            #"{"data":{}}"#,
+            #"{"ok":true}"#,
+        ]
+        for answer in answers {
+            let client = try answering(answer)
+            for action in [BatchAction.unfollow, .removeFollower] {
+                do {
+                    try await client.perform(action, on: user("42"))
+                    XCTFail("\(action) should fail on \(answer)")
+                } catch SocialError.actionFailed(let message) {
+                    XCTAssertEqual(message.contains("Something new went wrong"), answer.contains("errors"), message)
+                }
+            }
+        }
+    }
+
+    func testAnAnswerWithoutAListIsNotAnEmptyList() async throws {
+        for answer in [#"{"data":{"user":{}}}"#, #"{"data":{"user":{"result":{"__typename":"UserUnavailable"}}},"errors":[{"message":"Timeout"}]}"#] {
+            let client = try answering(answer)
+            do {
+                _ = try await client.followers(expected: 10) { _ in }
+                XCTFail("expected a failure on \(answer)")
+            } catch SocialError.decoding(let message) {
+                XCTAssertEqual(message.contains("Timeout"), answer.contains("Timeout"), message)
+            }
+        }
+        // Nobody on the list, said properly, is an empty list.
+        let nobody = #"{"data":{"user":{"result":{"timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[{"content":{"entryType":"TimelineTimelineCursor","value":"0|end","cursorType":"Bottom"}}]}]}}}}}}"#
+        let users = try await answering(nobody).followers(expected: 0) { _ in }
+        XCTAssertTrue(users.isEmpty)
     }
 
     func testErrors() {

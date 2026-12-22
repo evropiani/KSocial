@@ -11,8 +11,10 @@ on:
         type: boolean
         default: true
 
+# The build runs the repository's code and npm's test packages, so it can only
+# read. The two small jobs after it, which run neither, may write.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -22,18 +24,15 @@ jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 45
-    env:
-      # Releases come from main, or from any branch when run by hand.
-      PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.release) }}
     steps:
       - uses: actions/checkout@v4
-
-      - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          persist-credentials: false
 
-      - name: Tools
+      - name: Select the newest Xcode
         run: |
+          NEWEST=$(ls -d /Applications/Xcode_*.app | grep -viE "beta|candidate" | sort -V | tail -1)
+          sudo xcode-select -s "$NEWEST"
           xcodebuild -version
           swift --version
 
@@ -52,7 +51,7 @@ jobs:
         continue-on-error: true
         working-directory: KSocialCore/Tests/PageScripts
         run: |
-          npm install --no-audit --no-fund --silent
+          npm ci --ignore-scripts --no-audit --no-fund --silent
           node test.js
 
       - name: Build (simulator, debug)
@@ -117,19 +116,14 @@ jobs:
           xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process == "KSocial"' > shots/log.txt 2>&1 || true
           xcrun simctl shutdown "$UDID" || true
 
-      - name: Publish screenshots
+      - name: Keep the screenshots
         if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          [ -d shots ] || exit 0
-          cd shots
-          git init -q
-          git checkout -q -b ci-screenshots
-          git add .
-          git -c user.name="KSocial CI" -c user.email="ci@ksocial.invalid" commit -qm "Screenshots for ${GITHUB_SHA}"
-          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Build unsigned IPA (release)
         run: |
@@ -175,10 +169,55 @@ jobs:
           name: KSocial-ipa
           path: out/KSocial.ipa
 
-      - name: Publish release
-        if: env.PUBLISH == 'true'
+  # Puts the pictures on the ci-screenshots branch, where they can be looked at.
+  screenshots:
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        id: pictures
+        continue-on-error: true
+        with:
+          name: screenshots
+          path: shots
+
+      - name: Publish screenshots
+        if: steps.pictures.outcome == 'success'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd shots
+          git init -q
+          git checkout -q -b ci-screenshots
+          git add .
+          git -c user.name="KSocial CI" -c user.email="ci@ksocial.invalid" commit -qm "Screenshots for ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-screenshots
+
+  release:
+    needs: build
+    # Releases come from main, or from any branch when run by hand.
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: KSocial-ipa
+          path: out
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(grep -m1 "MARKETING_VERSION" KSocial.xcodeproj/project.pbxproj | sed -E 's/.*= ([^;]+);/\1/')
           TAG="v${VERSION}"
@@ -203,7 +242,6 @@ jobs:
       # iOS app, using Kultr_iOS's .github/scripts/build-source.py. Needs the
       # GIST_TOKEN secret (a token with only the "gist" scope).
       - name: Update the AltStore source
-        if: env.PUBLISH == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}

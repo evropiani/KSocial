@@ -190,7 +190,10 @@ struct UserListScreen: View {
             if !user.username.isEmpty {
                 Button { UIPasteboard.general.string = user.username } label: { Label("Copy username", systemImage: "doc.on.doc") }
             }
-            Button { model.toggleKeep(user, in: account.id) } label: {
+            Button {
+                model.toggleKeep(user, in: account.id)
+                selection.remove(user.id)
+            } label: {
                 Label(kept ? "Remove from keep list" : "Keep (never batch)", systemImage: kept ? "pin.slash" : "pin")
             }
             if account.canAct {

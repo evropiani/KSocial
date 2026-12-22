@@ -13,6 +13,15 @@ enum SyncStatus: Equatable {
     }
 }
 
+/** Lists that came back clearly shorter than the profile says they are, kept aside until the user decides about them. */
+struct HeldSync: Equatable, Sendable {
+    let snapshot: Snapshot
+    let followersGap: Int?
+    let followingGap: Int?
+    /** "310 of your 500 followers" */
+    let summary: String
+}
+
 /**
  * The app's state: the accounts, their latest lists and what changed, syncs
  * and batches. Views read it; everything that changes it goes through here.
@@ -31,12 +40,15 @@ final class AppModel {
     private(set) var events: [String: [ChangeEvent]] = [:]
     private(set) var keepLists: [String: Set<String>] = [:]
     private(set) var syncs: [String: SyncStatus] = [:]
+    private(set) var held: [String: HeldSync] = [:]
     private(set) var ledger: DailyLedger
     let batch: BatchRunner
     let preferences: Preferences
 
     @ObservationIgnored private var previous: [String: Snapshot] = [:]
     @ObservationIgnored private var syncTasks: [String: Task<Void, Never>] = [:]
+    /** People unfollowed or removed since the last sync began, who may still be on the lists it reads. */
+    @ObservationIgnored private var acted: [String: [BatchAction: [SocialUser]]] = [:]
     @ObservationIgnored let store: FileStore
     @ObservationIgnored let secrets: SecretStore
     @ObservationIgnored private let defaults: UserDefaults
@@ -58,6 +70,7 @@ final class AppModel {
         self.makeClient = makeClient
         self.ledger = store.loadLedger()
         accounts = store.loadAccounts()
+        store.moveOldAccountFolders(accounts.map(\.id))
         for account in accounts { loadData(for: account.id) }
         let saved = defaults.string(forKey: "selectedAccount")
         selectedAccountID = accounts.contains { $0.id == saved } ? saved : accounts.first?.id
@@ -80,6 +93,7 @@ final class AppModel {
         }
         events[id] = store.loadEvents(id)
         keepLists[id] = store.loadKeepList(id)
+        linkKept(id, with: snapshots[id])
     }
 
     // MARK: - Accounts
@@ -168,8 +182,9 @@ final class AppModel {
             relationships[account.id] = Relationships(snapshot: snapshot, previous: nil)
         }
         if let kept = keepLists[imported.id], !kept.isEmpty {
-            keepLists[account.id] = kept
-            store.saveKeepList(kept, for: account.id)
+            let all = kept.union(keepLists[account.id] ?? [])
+            keepLists[account.id] = all
+            store.saveKeepList(all, for: account.id)
         }
         remove(imported.id)
     }
@@ -187,6 +202,8 @@ final class AppModel {
         events[id] = nil
         keepLists[id] = nil
         syncs[id] = nil
+        held[id] = nil
+        acted[id] = nil
         if selectedAccountID == id { selectedAccountID = accounts.first?.id }
     }
 
@@ -203,6 +220,8 @@ final class AppModel {
         events = [:]
         keepLists = [:]
         syncs = [:]
+        held = [:]
+        acted = [:]
         ledger = DailyLedger()
         selectedAccountID = nil
     }
@@ -222,6 +241,8 @@ final class AppModel {
             return
         }
         syncs[id] = .running(SyncProgress(phase: .profile, loaded: 0, expected: nil))
+        held[id] = nil
+        acted[id] = nil
         syncTasks[id] = Task { [weak self] in
             await self?.runSync(id: id, platform: account.platform, cookies: cookies)
             self?.syncTasks[id] = nil
@@ -244,7 +265,8 @@ final class AppModel {
             let c = try makeClient(platform, cookies)
             client = c
             // The lists are what matter; a profile that can't be read just now doesn't stop them.
-            if let profile = try await profileIfPossible(c) {
+            let profile = try await profileIfPossible(c)
+            if let profile {
                 update(id) {
                     if !profile.username.isEmpty { $0.username = profile.username }
                     $0.displayName = profile.displayName.isEmpty ? $0.displayName : profile.displayName
@@ -257,8 +279,13 @@ final class AppModel {
             let followers = try await c.followers(expected: expected?.followerCount, progress: report)
             let following = try await c.following(expected: expected?.followingCount, progress: report)
             try Task.checkCancellation()
-            record(Snapshot(takenAt: Date(), source: .live, followers: followers, following: following), for: id)
-            update(id) { $0.lastSyncedAt = Date() }
+            let snapshot = Snapshot(takenAt: Date(), source: .live, followers: followers, following: following)
+            if let short = checked(snapshot, against: profile, for: id) {
+                held[id] = short
+            } else {
+                accept(snapshot, followersGap: profile?.followerCount.map { $0 - followers.count },
+                       followingGap: profile?.followingCount.map { $0 - following.count }, for: id)
+            }
             syncs[id] = .idle
         } catch is CancellationError {
             syncs[id] = .idle
@@ -273,9 +300,62 @@ final class AppModel {
         }
     }
 
+    /**
+     * Whether the lists are as long as they should be: as the profile says,
+     * or, when it couldn't be read, about as long as last time. Lists that
+     * are clearly short are handed back instead of being believed.
+     */
+    private func checked(_ snapshot: Snapshot, against profile: Profile?, for id: String) -> HeldSync? {
+        let last = snapshots[id].flatMap { $0.source == .live ? $0 : nil }
+        let mine = self.account(id)
+        let done = acted[id] ?? [:]
+        func short(_ loaded: Int, count: Int?, last: Int?, usualGap: Int?, acted: Int) -> Int? {
+            guard let expected = count.map({ max(0, $0 - acted) }) ?? last else { return nil }
+            return ListCheck.isShort(loaded: loaded, expected: expected, usualGap: count == nil ? nil : usualGap) ? expected : nil
+        }
+        let followers = short(snapshot.followers.count, count: profile?.followerCount, last: last?.followers.count,
+                              usualGap: mine?.followersGap, acted: done[.removeFollower]?.count ?? 0)
+        let following = short(snapshot.following.count, count: profile?.followingCount, last: last?.following.count,
+                              usualGap: mine?.followingGap, acted: done[.unfollow]?.count ?? 0)
+        guard followers != nil || following != nil else { return nil }
+        let parts = [
+            followers.map { "\(snapshot.followers.count.formatted()) of your \($0.formatted()) followers" },
+            following.map { "\(snapshot.following.count.formatted()) of the \($0.formatted()) people you follow" },
+        ].compactMap { $0 }
+        return HeldSync(
+            snapshot: snapshot,
+            followersGap: profile?.followerCount.map { $0 - snapshot.followers.count },
+            followingGap: profile?.followingCount.map { $0 - snapshot.following.count },
+            summary: parts.joined(separator: " and ")
+        )
+    }
+
+    /** Takes the lists of a sync over as the account's current ones. */
+    private func accept(_ snapshot: Snapshot, followersGap: Int?, followingGap: Int?, for id: String) {
+        var lists = snapshot
+        // Someone unfollowed or removed while the lists were loading can still be on them.
+        lists.drop(acted[id]?[.removeFollower] ?? [], from: .followers)
+        lists.drop(acted[id]?[.unfollow] ?? [], from: .following)
+        record(lists, for: id)
+        update(id) {
+            $0.lastSyncedAt = Date()
+            $0.followersGap = followersGap ?? $0.followersGap
+            $0.followingGap = followingGap ?? $0.followingGap
+        }
+    }
+
+    /** The user says the short lists are right after all: hidden or deactivated accounts, say. */
+    func useHeldSync(_ id: String) {
+        guard let lists = held[id], account(id) != nil else { return }
+        held[id] = nil
+        accept(lists.snapshot, followersGap: lists.followersGap, followingGap: lists.followingGap, for: id)
+    }
+
     /** Makes a snapshot the latest, noting who started and stopped following since the one before. */
     func record(_ snapshot: Snapshot, for id: String) {
         let before = snapshots[id]
+        linkKept(id, with: before)
+        linkKept(id, with: snapshot)
         if let before {
             let diff = Relationships.diff(old: before, new: snapshot)
             let now = snapshot.takenAt
@@ -335,6 +415,7 @@ final class AppModel {
             followers: lists.followers ?? base?.followers ?? [],
             following: lists.following ?? base?.following ?? []
         )
+        held[account.id] = nil
         record(snapshot, for: account.id)
         update(account.id) {
             if let f = lists.followers { $0.followerCount = f.count }
@@ -375,14 +456,35 @@ final class AppModel {
 
     // MARK: - Keep list
 
-    /** People on the keep list are never picked by "Select all". */
+    /**
+     * People on the keep list are never picked by "Select all". They're on it
+     * by id and by name: a data download has names only, a sync has both.
+     */
     func isKept(_ user: SocialUser, in id: String) -> Bool {
-        keepLists[id]?.contains(user.id) ?? false
+        guard let set = keepLists[id], !set.isEmpty else { return false }
+        return set.contains(user.id) || (user.nameID.map { set.contains($0) } ?? false)
     }
 
     func toggleKeep(_ user: SocialUser, in id: String) {
         var set = keepLists[id] ?? []
-        if set.contains(user.id) { set.remove(user.id) } else { set.insert(user.id) }
+        let both = Set([user.id, user.nameID].compactMap { $0 })
+        if isKept(user, in: id) { set.subtract(both) } else { set.formUnion(both) }
+        keepLists[id] = set
+        store.saveKeepList(set, for: id)
+    }
+
+    /** Notes the name of everyone kept by id, and the id of everyone kept by name, as far as these lists tell. */
+    private func linkKept(_ id: String, with snapshot: Snapshot?) {
+        guard let snapshot, let kept = keepLists[id], !kept.isEmpty else { return }
+        var set = kept
+        for list in [snapshot.followers, snapshot.following] {
+            for user in list {
+                guard let name = user.nameID, set.contains(user.id) || set.contains(name) else { continue }
+                set.insert(user.id)
+                set.insert(name)
+            }
+        }
+        guard set != kept else { return }
         keepLists[id] = set
         store.saveKeepList(set, for: id)
     }
@@ -427,14 +529,13 @@ final class AppModel {
         batch.start(job, client: client, policy: policy, onDone: { [weak self] user in
             self?.applied(action, to: user, accountID: id)
         }, onFinish: { [weak self] cookies, error in
-            guard let self else { return }
+            guard let self, self.account(id) != nil else { return }
             if error == .sessionExpired || error == .challengeRequired {
                 self.markExpired(id)
             } else {
                 self.secrets.setCookies(cookies, for: id)
             }
-            if let snapshot = self.snapshots[id] { self.store.replaceLatestSnapshot(snapshot, for: id) }
-            self.store.saveLedger(self.ledger)
+            self.saveAfterActions(id)
         })
     }
 
@@ -442,22 +543,26 @@ final class AppModel {
     private func applied(_ action: BatchAction, to user: SocialUser, accountID id: String) {
         ledger.record(id)
         guard var snapshot = snapshots[id] else { return }
-        let byName = Relationships.matchesByName(snapshot)
-        let key = Relationships.key(user, byName: byName)
+        acted[id, default: [:]][action, default: []].append(user)
         switch action {
         case .unfollow:
-            snapshot.following.removeAll { Relationships.key($0, byName: byName) == key }
+            snapshot.drop([user], from: .following)
             update(id) { $0.followingCount = $0.followingCount.map { max(0, $0 - 1) } }
         case .removeFollower:
-            snapshot.followers.removeAll { Relationships.key($0, byName: byName) == key }
+            snapshot.drop([user], from: .followers)
+            // Off the lists before too: who was removed isn't a follower who left.
+            previous[id]?.drop([user], from: .followers)
             update(id) { $0.followerCount = $0.followerCount.map { max(0, $0 - 1) } }
         }
         snapshots[id] = snapshot
         relationships[id] = Relationships(snapshot: snapshot, previous: previous[id])
         // Saved every few, and always at the end, so a long batch isn't rewriting big files every few seconds.
-        if batch.done.count % 5 == 0 {
-            store.replaceLatestSnapshot(snapshot, for: id)
-            store.saveLedger(ledger)
-        }
+        if batch.done.count % 5 == 0 { saveAfterActions(id) }
+    }
+
+    private func saveAfterActions(_ id: String) {
+        if let snapshot = snapshots[id] { store.replaceLatestSnapshot(snapshot, for: id) }
+        if let before = previous[id] { store.replacePreviousSnapshot(before, for: id) }
+        store.saveLedger(ledger)
     }
 }

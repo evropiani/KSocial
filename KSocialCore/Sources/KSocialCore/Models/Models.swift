@@ -95,6 +95,9 @@ struct SocialUser: Codable, Hashable, Identifiable, Sendable {
 
     /** For matching across snapshots when ids may come from different sources. */
     var usernameKey: String { username.lowercased() }
+
+    /** The id someone has when only the name is known, as in an Instagram data download. */
+    var nameID: String? { username.isEmpty ? nil : "u:" + usernameKey }
 }
 
 /** Where a snapshot's lists came from. */
@@ -111,6 +114,22 @@ struct Snapshot: Codable, Sendable, Equatable {
     var source: SnapshotSource
     var followers: [SocialUser]
     var following: [SocialUser]
+}
+
+extension Snapshot {
+    /** Takes people off one of the lists, whether it knows them by id or by name. */
+    mutating func drop(_ people: [SocialUser], from side: ListSide) {
+        guard !people.isEmpty else { return }
+        let ids = Set(people.map(\.id))
+        let names = Set(people.compactMap(\.nameID))
+        let isGone: (SocialUser) -> Bool = { u in
+            ids.contains(u.id) || (u.nameID.map { names.contains($0) } ?? false)
+        }
+        switch side {
+        case .followers: followers.removeAll(where: isGone)
+        case .following: following.removeAll(where: isGone)
+        }
+    }
 }
 
 /** Whether KSocial can act for an account. */
@@ -136,6 +155,9 @@ struct Account: Codable, Identifiable, Hashable, Sendable {
     var addedAt: Date
     var lastSyncedAt: Date?
     var session: SessionState
+    /** How many people the lists of the last sync were short of the profile's counts: deactivated and hidden accounts, as a rule. */
+    var followersGap: Int?
+    var followingGap: Int?
 
     var id: String { "\(platform.rawValue)-\(userID)" }
     var handle: String { username.isEmpty ? platform.name : "@\(username)" }

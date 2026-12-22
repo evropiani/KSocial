@@ -2,6 +2,28 @@
 
 /** Every released version's notes (Markdown), newest first. */
 let RELEASE_LOG: [(version: String, notes: String)] = [
+    ("1.3.1", ####"""
+This version makes sure nobody is wrongly shown as gone, or unfollowed by mistake.
+
+## Fixed
+
+- **Incomplete lists are caught.** Now and then Instagram or X sends only part of a list, or none at all. KSocial took that for the whole list, so real followers could show up under Lost followers and Not following back. It now compares every list with your profile's numbers, keeps the last good one and tells you. If a shorter list really is right, you can still use it.
+- **Kept people stay kept** after importing a data download, and after signing in to an account you imported before.
+- **Unfollows and removals on X are checked.** Someone only counts as done when X confirms it.
+- **People you remove yourself** no longer show under Lost followers.
+- **The sign-in page shows which site you're really on**, and warns you when a link leads away from Instagram or X.
+- Two imported accounts with almost the same name, such as `a.b` and `a_b`, no longer share their lists.
+- A nonsensical number in an answer from Instagram or X can't crash the app any more.
+
+## Changed
+
+- Removing an account says that the sign-in stays open on Instagram's or X's side, and where to end it.
+- The privacy text mentions the announcements, which KSocial loads from evropiani.com or kultr.cc when it opens. Nothing about you is sent.
+
+## Install
+
+Download **KSocial.ipa** below and install it with Sideloadly (Windows, Mac), AltStore or SideStore.
+"""####),
     ("1.3.0", ####"""
 KSocial tells you what's new after each update, and its new home is evropiani.com.
 

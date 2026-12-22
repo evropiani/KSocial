@@ -3,5 +3,5 @@
   "private": true,
   "description": "Runs KSocial's instagram.com page scripts against mock pages.",
   "scripts": { "test": "node test.js" },
-  "devDependencies": { "jsdom": "^24.1.0" }
+  "devDependencies": { "jsdom": "^29.1.1" }
 }

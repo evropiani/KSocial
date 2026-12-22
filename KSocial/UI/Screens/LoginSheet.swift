@@ -17,11 +17,13 @@ struct LoginSheet: View {
     @State private var checking = false
     @State private var failure: String?
     @State private var attempt = 0
+    /** The site the web page is really on, whatever was opened first. */
+    @State private var host: String?
 
     var body: some View {
         NavigationStack {
             ZStack {
-                WebLoginView(platform: platform) { cookies in
+                WebLoginView(platform: platform, onHost: { host = $0 }) { cookies in
                     Task { await finish(with: cookies) }
                 }
                 .id(attempt)
@@ -48,7 +50,7 @@ struct LoginSheet: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 Text(note)
                     .font(.caption)
-                    .foregroundStyle(c.ink2)
+                    .foregroundStyle(elsewhere ? c.danger : c.ink2)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -56,7 +58,10 @@ struct LoginSheet: View {
                     .background(c.background)
             }
             .alert("Couldn't sign in", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-                Button("Try again") { attempt += 1 }
+                Button("Try again") {
+                    host = nil
+                    attempt += 1
+                }
                 Button("Cancel", role: .cancel) { dismiss() }
             } message: {
                 Text(failure ?? "")
@@ -65,8 +70,15 @@ struct LoginSheet: View {
         .interactiveDismissDisabled(checking)
     }
 
+    /** A link or a "Continue with…" button has led to someone else's site. */
+    private var elsewhere: Bool { host.map { !platform.ownsCookieDomain($0) } ?? false }
+
     private var note: String {
-        let site = platform == .instagram ? "instagram.com" : "x.com"
+        guard let host else { return "Opening \(platform.name)'s sign-in page…" }
+        let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        guard !elsewhere else {
+            return "You're on \(site) now, which isn't \(platform.name)'s site. Only enter a password here if you know this site and meant to go there."
+        }
         // Passkeys only work in apps the site has approved, so inside KSocial it has to be the password.
         return "You're on \(site). Your password goes only to \(platform.name). Passkeys can't be used inside apps: if \(platform.name) offers one, choose \"Try another way\" and use your password."
     }
@@ -93,10 +105,12 @@ struct LoginSheet: View {
 /** The platform's sign-in page, watched for the session cookies. */
 struct WebLoginView: UIViewRepresentable {
     let platform: Platform
+    /** Which site the page is on, each time that may have changed. */
+    let onHost: (String?) -> Void
     let onSignedIn: ([String: String]) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(platform: platform, onSignedIn: onSignedIn)
+        Coordinator(platform: platform, onHost: onHost, onSignedIn: onSignedIn)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -122,12 +136,19 @@ struct WebLoginView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKHTTPCookieStoreObserver {
         let platform: Platform
+        let onHost: (String?) -> Void
         let onSignedIn: ([String: String]) -> Void
         private var delivered = false
 
-        init(platform: Platform, onSignedIn: @escaping ([String: String]) -> Void) {
+        init(platform: Platform, onHost: @escaping (String?) -> Void, onSignedIn: @escaping ([String: String]) -> Void) {
             self.platform = platform
+            self.onHost = onHost
             self.onSignedIn = onSignedIn
+        }
+
+        /** The new page has taken over from the one before, redirects included. */
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            onHost(webView.url?.host())
         }
 
         nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {

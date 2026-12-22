@@ -34,13 +34,15 @@ struct SettingsScreen: View {
             presenting: removing
         ) { account in
             Button("Remove from KSocial", role: .destructive) { model.remove(account.id) }
-        } message: { _ in
-            Text("KSocial forgets the sign-in, the lists and the changes. Nothing changes on the account itself.")
+        } message: { account in
+            Text(account.session == .none
+                 ? "KSocial forgets the lists and the changes. Nothing changes on the account itself."
+                 : "KSocial forgets the sign-in, the lists and the changes. \(account.platform.name) isn't told, so the sign-in stays open on its side: to end it there too, log this device out in \(account.platform.name)'s security settings.")
         }
         .confirmationDialog("Delete all KSocial data?", isPresented: $confirmWipe, titleVisibility: .visible) {
             Button("Delete everything", role: .destructive) { model.deleteEverything() }
         } message: {
-            Text("Every account, sign-in, list and change is removed from this iPhone.")
+            Text("Every account, sign-in, list and change is removed from this iPhone. Instagram and X aren't told: to end the sign-ins there too, log this device out in their security settings.")
         }
         .alert("Couldn't change the icon", isPresented: Binding(get: { iconProblem != nil }, set: { if !$0 { iconProblem = nil } })) {
             Button("OK", role: .cancel) {}
@@ -232,7 +234,7 @@ struct AboutScreen: View {
                 }
                 .padding(.top, 8)
                 section("On your iPhone only",
-                        "You sign in on Instagram's or X's own page inside KSocial. KSocial keeps that sign-in in the keychain and your lists in its own storage on this iPhone. There's no KSocial server and no account; nothing is sent anywhere but to Instagram and X.")
+                        "You sign in on Instagram's or X's own page inside KSocial. KSocial keeps that sign-in in the keychain and your lists in its own storage on this iPhone. There's no KSocial server and no account, and your lists and sign-ins go nowhere but to Instagram and X.\n\nWhen it opens, KSocial also loads its announcements from evropiani.com, or from kultr.cc if that can't be reached. Nothing about you or your accounts is sent; like any website, they see your IP address.")
                 section("How the lists are read",
                         "Neither platform offers an official way for apps to read your follower lists or to unfollow on your behalf. KSocial uses the same requests their websites make in Safari, with your sign-in, at a gentle pace. This is against their terms of use, as is every follower app of this kind, so use it with that in mind.")
                 section("Staying safe",
@@ -240,7 +242,7 @@ struct AboutScreen: View {
                 section("Without signing in",
                         "Instagram's \"Download your information\" and X's archive contain your followers and following. Import those to see who doesn't follow back and to export lists, with no sign-in at all.")
                 section("New and lost followers",
-                        "Each sync is compared with the one before it. Who appeared is a new follower, who's gone unfollowed you (or deactivated). The changes are kept under Recent changes.")
+                        "Each sync is compared with the one before it. Who appeared is a new follower, who's gone unfollowed you (or deactivated). When a list comes back clearly shorter than your profile says, KSocial keeps the last one and tells you. The changes are kept under Recent changes.")
             }
             .padding(20)
         }

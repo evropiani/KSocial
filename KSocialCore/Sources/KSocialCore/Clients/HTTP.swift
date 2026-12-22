@@ -78,6 +78,15 @@ enum KSocialHTTP {
         return "Mozilla/5.0 (iPhone; CPU iPhone OS \(underscored) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(major).\(minor) Mobile/15E148 Safari/604.1"
     }
 
+    /** No wait a server asks for is taken to be longer than a day. */
+    static let longestWait: TimeInterval = 86_400
+
+    /** A wait as a server wrote it (Retry-After), or nil for anything that isn't a sensible number of seconds. */
+    static func wait(_ text: String?) -> TimeInterval? {
+        guard let text, let seconds = TimeInterval(text.trimmingCharacters(in: .whitespaces)), seconds.isFinite, seconds >= 0 else { return nil }
+        return min(seconds, longestWait)
+    }
+
     /** Percent-encodes a query value or form field strictly (only unreserved characters stay). */
     static func encode(_ s: String) -> String {
         var allowed = CharacterSet.alphanumerics
@@ -162,7 +171,7 @@ enum SocialError: Error, LocalizedError, Equatable {
             return "The sign-in has expired. Sign in again in Settings."
         case .rateLimited(let after):
             if let after, after > 0 {
-                let minutes = Int((after / 60).rounded(.up))
+                let minutes = Int((min(after, KSocialHTTP.longestWait) / 60).rounded(.up))
                 return "Too many requests. The platform asks to wait about \(minutes) min."
             }
             return "Too many requests. Wait a while before trying again."
@@ -197,5 +206,6 @@ typealias Sleeper = @Sendable (TimeInterval) async throws -> Void
 
 let realSleeper: Sleeper = { seconds in
     guard seconds > 0 else { return }
-    try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    // Capped, since a server's "wait this long" ends up here and an enormous number can't be converted.
+    try await Task.sleep(nanoseconds: UInt64(min(seconds, KSocialHTTP.longestWait) * 1_000_000_000))
 }
