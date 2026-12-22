@@ -28,7 +28,7 @@ concurrency:
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,7 +75,7 @@ jobs:
 
       - name: Screenshots in the simulator
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           mkdir -p shots
           UDID=$(xcrun simctl list devices available -j | python3 -c "
@@ -101,7 +101,14 @@ jobs:
               SIMCTL_CHILD_KSOCIAL_DEMO=1 SIMCTL_CHILD_KSOCIAL_SCREEN=$screen SIMCTL_CHILD_KSOCIAL_LOOK=$look \
                 xcrun simctl launch "$UDID" app.ksocial.ios
               sleep 7
-              xcrun simctl io "$UDID" screenshot "shots/$look-$screen.png" || true
+              # An empty screen makes a file under 120 KB: a slow Mac hasn't
+              # drawn it yet, so look again for up to a minute more.
+              for try in $(seq 1 12); do
+                xcrun simctl io "$UDID" screenshot "shots/$look-$screen.png" || true
+                [ "$(stat -f %z "shots/$look-$screen.png" 2>/dev/null || echo 0)" -gt 120000 ] && break
+                echo "$look-$screen is still empty (look $try)"
+                sleep 5
+              done
             done
           }
           shoot light welcome overview incomplete notback followers settings batch person whatsnew
