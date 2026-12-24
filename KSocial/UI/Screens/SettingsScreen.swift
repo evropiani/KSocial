@@ -234,7 +234,7 @@ struct AboutScreen: View {
                 }
                 .padding(.top, 8)
                 section("On your iPhone only",
-                        "You sign in on Instagram's or X's own page inside KSocial. KSocial keeps that sign-in in the keychain and your lists in its own storage on this iPhone. There's no KSocial server and no account, and your lists and sign-ins go nowhere but to Instagram and X.\n\nWhen it opens, KSocial also loads its announcements from evropiani.com, or from kultr.cc if that can't be reached. Nothing about you or your accounts is sent; like any website, they see your IP address.")
+                        "You sign in on Instagram's or X's own page inside KSocial. KSocial keeps that sign-in in the keychain and your lists in its own storage on this iPhone. There's no KSocial server and no account, and your lists and sign-ins go nowhere but to Instagram and X.\n\nWhen it opens, KSocial also loads its announcements from evropiani.com. Nothing about you or your accounts is sent; like any website, it sees your IP address.")
                 section("How the lists are read",
                         "Neither platform offers an official way for apps to read your follower lists or to unfollow on your behalf. KSocial uses the same requests their websites make in Safari, with your sign-in, at a gentle pace. This is against their terms of use, as is every follower app of this kind, so use it with that in mind.")
                 section("Staying safe",

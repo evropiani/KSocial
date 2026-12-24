@@ -15,6 +15,13 @@ struct WhatsNewItem: Identifiable {
 @MainActor
 enum WhatsNew {
     static let notes: [String: [WhatsNewItem]] = [
+        "1.3.2": [
+            WhatsNewItem(
+                icon: "house.fill",
+                title: "Announcements from one place",
+                text: "KSocial's announcements come only from evropiani.com now. The old site, kultr.cc, is gone, so KSocial no longer asks it. Nothing else has changed."
+            ),
+        ],
         "1.3.1": [
             WhatsNewItem(
                 icon: "checklist",

@@ -80,8 +80,8 @@ has no "remove follower" at all). So KSocial does what their websites do:
 3. Lists, snapshots and changes are stored as files in the app's own storage.
    There is no KSocial server; your lists and sign-ins go nowhere but to
    Instagram and X. When it opens, KSocial also loads its announcements from
-   evropiani.com (or kultr.cc if that can't be reached). Nothing about you is
-   sent; like any website, they see your IP address.
+   evropiani.com. Nothing about you is sent; like any website, it sees your IP
+   address.
 
 For X, the ids of its web requests change with every release of the site;
 KSocial reads the current ones from x.com's script each time, as the site does.

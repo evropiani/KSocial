@@ -4,9 +4,9 @@ import UIKit
 /**
  * One announcement from evropiani.com/announcements.json: news for the people
  * using the K apps (a new app, an update worth getting) that reaches apps
- * already installed, without an update. The format is described in
- * ANNOUNCEMENTS.md in the Kultr_Website repository; the same code is in
- * every K app.
+ * already installed, without an update. The file is
+ * site/announcements.json in the Website repository, checked by
+ * scripts/check.mjs there; the same code is in every K app.
  */
 struct Announcement: Equatable, Identifiable {
     /** Never reused: once closed, an id stays closed on that device, even if its text changes. */
@@ -113,14 +113,9 @@ struct Announcement: Equatable, Identifiable {
  */
 @MainActor
 final class Announcements: ObservableObject {
-    /**
-     * Where the file is read, in order: evropiani.com, and kultr.cc when that
-     * can't answer. Both hold the same file with the same ids, so nothing
-     * shows twice.
-     */
+    /** Where the file is read; with more than one, the next is asked when one can't answer. */
     static let addresses = [
         URL(string: "https://evropiani.com/announcements.json")!,
-        URL(string: "https://kultr.cc/announcements.json")!,
     ]
     private static let closedKey = "announcements.closed"
 

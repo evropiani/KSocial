@@ -2,6 +2,17 @@
 
 /** Every released version's notes (Markdown), newest first. */
 let RELEASE_LOG: [(version: String, notes: String)] = [
+    ("1.3.2", ####"""
+A small clean-up, with nothing new to learn.
+
+## Changed
+
+- **Announcements come only from evropiani.com.** The old site, kultr.cc, is gone, so KSocial no longer asks it when evropiani.com can't be reached. The privacy text says so too.
+
+## Install
+
+Download **KSocial.ipa** below and install it with Sideloadly (Windows, Mac), AltStore or SideStore.
+"""####),
     ("1.3.1", ####"""
 This version makes sure nobody is wrongly shown as gone, or unfollowed by mistake.
 
